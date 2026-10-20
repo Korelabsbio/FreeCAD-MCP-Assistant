@@ -1,0 +1,16 @@
+[project]
+name = "claudecad-mcp"
+version = "0.2.0"
+description = "Server MCP per pilotare FreeCAD 1.1 (Sketcher e PartDesign) da Claude"
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.2"]
+
+[project.scripts]
+claudecad-mcp = "claudecad_mcp:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["claudecad_mcp"]
