@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.5.1** (fase 3: piano). Fasi 1, 2 e 4 verificate su FreeCAD 1.1.3.
+Versione **0.5.2** (fase 3: piano). Fasi 1, 2 e 4 verificate su FreeCAD 1.1.3.
 
 ## Contenuto
 

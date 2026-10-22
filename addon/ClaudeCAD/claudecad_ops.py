@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 
 EXPORTED = [
     "version",
@@ -120,6 +120,8 @@ def _peek_seq(doc=None):
 
 def _transaction(label, fn):
     doc = _doc()
+    if not doc.UndoMode:  # documenti aperti da file senza GUI: undo spento
+        doc.UndoMode = 1
     seq = _next_seq[0]
     _next_seq[0] = seq + 1
     doc.openTransaction(f"Claude#{SESSION}-{seq}: {label}")
