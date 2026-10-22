@@ -440,10 +440,79 @@ def run_features():
     check("dopo mirror: 2 bordi di foro sopra", after["count"] == 2, after)
 
 
+def run_plan():
+    print("\n--- Piano (fase 3)")
+    o.new_document("PL")
+    pl = o.update_plan("blocco forato", [
+        {"id": "1", "title": "Blocco 40x25x10"},
+        {"id": "2", "title": "Foro passante r=3"},
+        {"id": "3", "title": "Raccordi verticali r=2"}])
+    check("update_plan crea 3 passi", pl["plan"]["counts"]["planned"] == 3, pl)
+
+    o.set_step_status("1", "in_progress")
+    body = o.create_body("Blocco")["body"]
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    rect(sk, 0, 0, 40, 25)
+    pad = o.pad(sk, 10, False, False, "Base")["feature"]["name"]
+    o.set_step_status("1", "done", [body, sk, pad])
+    check("cronologia numerata", App.ActiveDocument.UndoNames[0].startswith("Claude#"),
+          App.ActiveDocument.UndoNames[:3])
+
+    o.set_step_status("2", "in_progress")
+    top = o.create_datum_plane(body, "XY_Plane", 10, 0, 0, "Sopra")["plane"]
+    hs = circle_sketch(body, top, [(20, 12.5)], 3)
+    pk = o.pocket(hs, None, "through_all", False, False, "Foro")["feature"]["name"]
+    o.set_step_status("2", "done", [top, hs, pk])
+
+    o.set_step_status("3", "in_progress")
+    names = [e["name"] for e in o.find_edges({"parallel_to": "z"}, None)["edges"]]
+    fl = o.fillet(names, 2, "Raccordi", None)["feature"]["name"]
+    o.set_step_status("3", "done", [fl])
+    st = o.get_plan()["plan"]
+    check("tre passi eseguiti", st["counts"]["done"] == 3, st["counts"])
+
+    # l'undo non deve toccare il piano (Meta fuori dalle transazioni)
+    o.undo(1)
+    s3 = [s for s in o.get_plan()["plan"]["steps"] if s["id"] == "3"][0]
+    check("undo toglie il raccordo", App.ActiveDocument.getObject(fl) is None)
+    check("undo non riporta indietro il piano", s3["status"] == "done" and fl in s3["missing_objects"], s3)
+    o.set_step_status("3", "planned", [])
+
+    # modifica manuale in mezzo: rollback rifiutato, poi forzato
+    d = App.ActiveDocument
+    d.openTransaction("Modifica manuale")
+    d.getObject(pad).Length = 12
+    d.commitTransaction()
+    d.recompute()
+    expect_error("rollback rifiutato con modifica manuale", lambda: o.rollback_to_step("2", False),
+                 "PermissionError")
+    rb = o.rollback_to_step("2", True)
+    check("rollback forzato: foro e piano datum spariti",
+          d.getObject(pk) is None and d.getObject(top) is None, rb)
+    check("rollback: annullata anche la modifica manuale", near(volume(pad), 10000), volume(pad))
+    stt = {s["id"]: s["status"] for s in rb["plan"]["steps"]}
+    check("rollback: passo 1 eseguito, 2 e 3 pianificati",
+          stt == {"1": "done", "2": "planned", "3": "planned"}, stt)
+    expect_error("rollback di passo mai avviato", lambda: o.rollback_to_step("3"), "ValueError")
+    expect_error("update_plan senza passo eseguito",
+                 lambda: o.update_plan("x", [{"id": "2", "title": "Foro passante r=3"}]), "PermissionError")
+
+    # persistenza nel file
+    path = o.save_document("prove/piano.FCStd", False)["path"]
+    App.closeDocument(App.ActiveDocument.Name)
+    doc = App.openDocument(path)
+    App.setActiveDocument(doc.Name)
+    gp = o.get_plan()["plan"]
+    check("dopo riapertura: piano presente",
+          gp and gp["title"] == "blocco forato" and gp["steps"][0]["status"] == "done", gp)
+    expect_error("dopo riapertura: rollback senza cronologia", lambda: o.rollback_to_step("1"), "RuntimeError")
+
+
 try:
     run()
     run_params()
     run_features()
+    run_plan()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

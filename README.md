@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.4.2** (fase 4: feature). Fasi 1 e 2 verificate su FreeCAD 1.1.3.
+Versione **0.5.0** (fase 3: piano). Fasi 1, 2 e 4 verificate su FreeCAD 1.1.3.
 
 ## Contenuto
 
@@ -14,11 +14,12 @@ Versione **0.4.2** (fase 4: feature). Fasi 1 e 2 verificate su FreeCAD 1.1.3.
 |---|---|
 | `addon/ClaudeCAD/InitGui.py` | avvia il server RPC 2 s dopo l'apertura della GUI |
 | `addon/ClaudeCAD/claudecad_rpc.py` | server XML-RPC; ogni chiamata eseguita sul thread principale Qt |
-| `addon/ClaudeCAD/claudecad_ops.py` | operazioni su documento, Sketcher, PartDesign, file, vista |
+| `addon/ClaudeCAD/claudecad_ops.py` | operazioni su documento, Sketcher, PartDesign, file, vista, piano |
+| `addon/ClaudeCAD/claudecad_panel.py` | pannello "Piano ClaudeCAD" (PySide) |
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (35)
+## Strumenti (39)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -30,6 +31,7 @@ Versione **0.4.2** (fase 4: feature). Fasi 1 e 2 verificate su FreeCAD 1.1.3.
 | Pattern | `linear_pattern`, `polar_pattern`, `mirror` |
 | File | `save_document`, `export` (STEP, STL) |
 | Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters` |
+| Piano | `update_plan`, `set_step_status`, `get_plan`, `rollback_to_step` |
 | Altro | `undo`, `screenshot` |
 
 Ogni operazione che modifica il documento è una transazione: un solo
@@ -62,6 +64,21 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
   Fondo piatto.
 - `linear_pattern` (una o due direzioni, estensione o passo), `polar_pattern`, `mirror`.
 - Raggi, smussi, diametri, numero di copie si collegano ai parametri con `link_to_parameter`.
+
+## Piano e pannello (fase 3)
+
+- Il piano sta nei metadati del documento (`Meta["ClaudeCAD.plan"]`, JSON) e si
+  salva nel `.FCStd`. L'undo di FreeCAD non lo modifica.
+- Pannello **Piano ClaudeCAD** (*View → Panels*): albero dei passi con stato
+  (○ pianificato, ⟳ in corso, ✔ eseguito, ✖ errore, – saltato), oggetti collegati,
+  note come tooltip. Compare da solo quando il documento ha un piano.
+- Clic su un passo: seleziona gli oggetti nella vista 3D.
+- Menu contestuale **Annulla dal passo N in poi…** (con conferma): annulla le
+  operazioni dall'avvio di quel passo. Le operazioni di Claude sono numerate
+  nella cronologia (`Claude#N: ...`): l'annullamento è esatto, rileva le
+  modifiche manuali (chiede una seconda conferma) e rifiuta se la cronologia
+  non basta (limite di undo di FreeCAD, documento riaperto).
+- Un passo si può annullare solo se è stato messo `in_progress` prima di eseguirlo.
 
 ## Controllo di versione
 
@@ -113,7 +130,8 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`100/100 test superati` (35 fase 1, 34 fase 2, 31 fase 4).
+`113/113 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 13 fase 3).
+Il pannello grafico non è coperto: va provato a mano.
 
 ## Installazione da zero
 
@@ -135,7 +153,8 @@ Vedi la cronologia: addon con junction nella cartella `Mod`
 
 ## Prossimi passi
 
-- Fase 3: pannello ad albero del piano.
+- Fase 5: vista a grafo delle dipendenze.
+- Fase 6: pacchetto per Addon Manager.
 
 ## Regole di lavoro consigliate (Progetto / CLAUDE.md)
 
@@ -143,8 +162,12 @@ Vedi la cronologia: addon con junction nella cartella `Mod`
 Modelli FreeCAD tramite gli strumenti claudecad.
 - Prima di qualunque modifica al modello, esponi un piano numerato
   (body, sketch, piano di appoggio, geometria, vincoli, feature, parametri)
-  e ASPETTA la mia conferma esplicita. get_state, sketch_status e
-  get_parameters sono ammessi senza conferma.
+  e ASPETTA la mia conferma esplicita. get_state, sketch_status,
+  get_parameters e get_plan sono ammessi senza conferma.
+- Dopo la conferma scrivi il piano con update_plan. Per ogni passo:
+  set_step_status in_progress PRIMA di eseguirlo, poi done con gli oggetti
+  creati, oppure error con una nota. Se il piano cambia, aggiornalo con
+  update_plan prima di procedere.
 - Sketch solo sui piani di origine del Body o su piani datum, mai su
   facce di solidi.
 - Ogni vincolo dimensionale ha un nome.

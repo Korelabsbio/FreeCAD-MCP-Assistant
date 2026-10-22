@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.4.2"
+VERSION = "0.5.0"
 
 EXPORTED = [
     "version",
@@ -59,6 +59,10 @@ EXPORTED = [
     "linear_pattern",
     "polar_pattern",
     "mirror",
+    "update_plan",
+    "set_step_status",
+    "get_plan",
+    "rollback_to_step",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -91,9 +95,27 @@ def _obj(name):
     return o
 
 
+_SEQ_RE = re.compile(r"^Claude#(\d+): ")
+_seq = {}  # documento -> prossimo numero di transazione (la cronologia di undo non si salva)
+
+
+def _seq_of(name):
+    m = _SEQ_RE.match(name or "")
+    return int(m.group(1)) if m else None
+
+
+def _peek_seq(doc):
+    if doc.Name not in _seq:
+        found = [s for s in (_seq_of(n) for n in doc.UndoNames) if s is not None]
+        _seq[doc.Name] = max(found, default=0) + 1
+    return _seq[doc.Name]
+
+
 def _transaction(label, fn):
     doc = _doc()
-    doc.openTransaction(f"Claude: {label}")
+    seq = _peek_seq(doc)
+    _seq[doc.Name] = seq + 1
+    doc.openTransaction(f"Claude#{seq}: {label}")
     try:
         result = fn(doc)
         doc.commitTransaction()
@@ -1333,3 +1355,193 @@ def mirror(features, plane, label=None):
     def cfg(f, body, objs):
         f.MirrorPlane = _plane_ref(body, plane)
     return _transformed("Mirrored", features, label, cfg)
+
+
+# ---------------------------------------------------------------- piano (fase 3)
+#
+# Il piano sta nei metadati del documento (doc.Meta["ClaudeCAD.plan"], JSON) e si
+# salva con il file .FCStd. Ogni passo registra, quando parte, il numero della
+# prossima transazione di Claude (seq_mark): "annulla da questo passo" annulla
+# tutte le transazioni con numero >= seq_mark.
+
+import json  # noqa: E402
+
+PLAN_KEY = "ClaudeCAD.plan"
+STATUSES = ("planned", "in_progress", "done", "error", "skipped")
+_LOCKED = ("in_progress", "done", "error")
+
+
+def _load_plan(doc):
+    raw = dict(doc.Meta).get(PLAN_KEY)
+    if not raw:
+        return None
+    return json.loads(raw)
+
+
+def _save_plan(doc, plan):
+    plan["rev"] = int(plan.get("rev", 0)) + 1
+    meta = dict(doc.Meta)
+    meta[PLAN_KEY] = json.dumps(plan, ensure_ascii=False)
+    doc.Meta = meta
+    return plan
+
+
+def plan_revision(doc=None):
+    """Usato dal pannello per sapere se ridisegnare."""
+    doc = doc or App.ActiveDocument
+    if doc is None:
+        return None
+    p = _load_plan(doc)
+    return (doc.Name, p.get("rev") if p else None)
+
+
+def _step(plan, step_id):
+    for s in plan["steps"]:
+        if s["id"] == str(step_id):
+            return s
+    raise KeyError(f"passo '{step_id}' non trovato nel piano")
+
+
+def _plan_view(doc, plan):
+    if plan is None:
+        return {"ok": True, "plan": None}
+    steps = []
+    for s in plan["steps"]:
+        v = dict(s)
+        v["missing_objects"] = [n for n in s.get("objects", []) if doc.getObject(n) is None]
+        steps.append(v)
+    counts = {st: sum(1 for s in plan["steps"] if s["status"] == st) for st in STATUSES}
+    return {"ok": True, "plan": {"title": plan["title"], "rev": plan["rev"], "steps": steps,
+                                 "counts": counts}}
+
+
+def get_plan():
+    doc = _doc()
+    return _plan_view(doc, _load_plan(doc))
+
+
+def update_plan(title, steps):
+    """Scrive o aggiorna il piano. steps: [{"id", "title", "parent"?}] nell'ordine voluto.
+    I passi gia' avviati, eseguiti o in errore devono restare, con lo stesso titolo."""
+    doc = _doc()
+    old = _load_plan(doc) or {"title": title, "steps": [], "rev": 0}
+    old_by_id = {s["id"]: s for s in old["steps"]}
+    new_steps, seen = [], set()
+    for raw in steps:
+        sid = str(raw.get("id", "")).strip()
+        stitle = str(raw.get("title", "")).strip()
+        if not sid or not stitle:
+            raise ValueError("ogni passo richiede id e title")
+        if sid in seen:
+            raise ValueError(f"id duplicato: {sid}")
+        seen.add(sid)
+        parent = raw.get("parent")
+        parent = str(parent) if parent not in (None, "") else None
+        prev = old_by_id.get(sid)
+        if prev and prev["status"] in _LOCKED and prev["title"] != stitle:
+            raise PermissionError(f"il passo {sid} e' {prev['status']}: il titolo non si puo' cambiare")
+        step = dict(prev) if prev else {"id": sid, "status": "planned", "objects": [],
+                                        "note": None, "seq_mark": None}
+        step.update(title=stitle, parent=parent)
+        new_steps.append(step)
+    for sid, prev in old_by_id.items():
+        if sid not in seen and prev["status"] in _LOCKED:
+            raise PermissionError(f"il passo {sid} e' {prev['status']} e non si puo' togliere dal piano; "
+                                  "usa rollback_to_step per annullarlo")
+    ids = [s["id"] for s in new_steps]
+    for s in new_steps:
+        if s["parent"] is not None:
+            if s["parent"] not in seen or s["parent"] == s["id"]:
+                raise ValueError(f"il passo {s['id']} ha parent '{s['parent']}' inesistente")
+            if ids.index(s["parent"]) > ids.index(s["id"]):
+                raise ValueError(f"il parent {s['parent']} deve precedere il passo {s['id']}")
+    plan = _save_plan(doc, {"title": str(title), "steps": new_steps, "rev": old.get("rev", 0)})
+    return _plan_view(doc, plan)
+
+
+def set_step_status(id, status, objects=None, note=None):
+    """Aggiorna lo stato di un passo. Va messo 'in_progress' PRIMA di eseguirlo:
+    e' il punto da cui rollback_to_step potra' annullare."""
+    if status not in STATUSES:
+        raise ValueError(f"stato '{status}' non valido: {', '.join(STATUSES)}")
+    doc = _doc()
+    plan = _load_plan(doc)
+    if plan is None:
+        raise ValueError("nessun piano nel documento: usa update_plan")
+    s = _step(plan, id)
+    if status == "in_progress" and s.get("seq_mark") is None:
+        s["seq_mark"] = _peek_seq(doc)
+    if status == "planned":
+        s["seq_mark"] = None
+    s["status"] = status
+    warnings = []
+    if objects is not None:
+        missing = [n for n in objects if doc.getObject(n) is None]
+        if missing:
+            warnings.append(f"oggetti inesistenti ignorati: {', '.join(missing)}")
+        s["objects"] = [n for n in objects if doc.getObject(n) is not None]
+    if note is not None:
+        s["note"] = str(note) or None
+    if status in ("done", "error") and s.get("seq_mark") is None:
+        warnings.append("passo senza inizio registrato (manca in_progress): "
+                        "rollback_to_step non potra' annullarlo")
+    plan = _save_plan(doc, plan)
+    res = _plan_view(doc, plan)
+    res["step"] = s
+    if warnings:
+        res["warnings"] = warnings
+    return res
+
+
+def rollback_to_step(id, force=False):
+    """Annulla il passo indicato e tutti quelli successivi, riportando il modello allo
+    stato precedente all'avvio del passo. force=True accetta di annullare anche
+    modifiche manuali fatte nel frattempo."""
+    doc = _doc()
+    plan = _load_plan(doc)
+    if plan is None:
+        raise ValueError("nessun piano nel documento")
+    target = _step(plan, id)
+    mark = target.get("seq_mark")
+    if mark is None:
+        raise ValueError(f"il passo {id} non ha un inizio registrato (mai messo in_progress): "
+                         "non so fin dove annullare")
+    names = list(doc.UndoNames)  # [0] = piu' recente
+    count, manual, boundary, earliest = 0, [], False, None
+    for n in names:
+        s = _seq_of(n)
+        if s is not None and s < mark:
+            boundary = True
+            break
+        count += 1
+        if s is None:
+            manual.append(n)
+        else:
+            earliest = s if earliest is None else min(earliest, s)
+    if not boundary and earliest != mark and count > 0:
+        raise RuntimeError("la cronologia di undo di FreeCAD non arriva fino all'inizio del passo "
+                           f"{id} (limite di passi di undo, oppure documento riaperto): "
+                           "impossibile annullare in modo sicuro")
+    if not boundary and count == 0 and _peek_seq(doc) > mark:
+        raise RuntimeError("cronologia di undo non disponibile (documento riaperto?): "
+                           "impossibile annullare in modo sicuro")
+    if manual and not force:
+        raise PermissionError(f"tra le operazioni da annullare ci sono {len(manual)} modifiche manuali: "
+                              + "; ".join(manual) + ". Ripeti con force=true per annullarle comunque")
+    undone = []
+    for _ in range(count):
+        undone.append(doc.UndoNames[0])
+        doc.undo()
+    doc.recompute()
+    order = [s["id"] for s in plan["steps"]]
+    start = order.index(target["id"])
+    reset = []
+    for s in plan["steps"][start:]:
+        if s["status"] != "planned" or s.get("objects"):
+            reset.append(s["id"])
+        s.update(status="planned", objects=[], seq_mark=None,
+                 note="annullato" if s["id"] in reset else s.get("note"))
+    plan = _save_plan(doc, plan)
+    res = _plan_view(doc, plan)
+    res.update(undone=undone, reset_steps=reset, volumes_mm3=_volumes(doc))
+    return res

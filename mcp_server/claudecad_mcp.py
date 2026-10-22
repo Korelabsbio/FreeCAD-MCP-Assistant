@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.4.2"
+VERSION = "0.5.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -18,7 +18,10 @@ mcp = _Server(
     instructions=(
         "Assistente di modellazione FreeCAD 1.1 basato su PartDesign. "
         "Flusso: 1) proponi all'utente un piano (body, sketch, piani di appoggio, "
-        "operazioni) e attendi conferma; 2) sketch sui piani di origine del Body o "
+        "operazioni) e attendi conferma; dopo la conferma scrivilo con update_plan "
+        "(lo vede nel pannello di FreeCAD); per ogni passo chiama set_step_status "
+        "'in_progress' PRIMA di eseguirlo e 'done' (con gli oggetti creati) o 'error' "
+        "(con nota) dopo; 2) sketch sui piani di origine del Body o "
         "su piani datum (create_datum_plane), mai su facce di solidi; 3) dopo ogni "
         "modifica di uno sketch leggi lo stato: non creare solidi finche' "
         "fully_constrained non e' true; 4) dai un nome a ogni vincolo dimensionale; "
@@ -405,6 +408,42 @@ def polar_pattern(features: list[str], axis: str, count: int, angle_deg: float =
 def mirror(features: list[str], plane: str, label: str | None = None) -> str:
     """Specchia le feature rispetto a "XY", "XZ", "YZ" o a un piano datum (per nome)."""
     return _out(_call("mirror", features, plane, label))
+
+
+# ------------------------------------------------------------ piano
+
+@mcp.tool()
+def update_plan(title: str, steps: list[dict]) -> str:
+    """Scrive o aggiorna il piano mostrato nel pannello di FreeCAD (salvato nel file).
+    steps, nell'ordine: [{"id": "1", "title": "Sketch disco Ø80 su XY"},
+    {"id": "1.1", "title": "Pad 10 mm", "parent": "1"}, ...]. I passi gia' avviati,
+    eseguiti o in errore devono restare con lo stesso titolo; quelli pianificati si
+    possono modificare, riordinare o togliere; se ne possono aggiungere."""
+    return _out(_call("update_plan", title, steps))
+
+
+@mcp.tool()
+def set_step_status(id: str, status: str, objects: list[str] | None = None,
+                    note: str | None = None) -> str:
+    """Stato di un passo: planned, in_progress, done, error, skipped. Metti
+    in_progress PRIMA di eseguire il passo (e' il punto da cui si potra' annullare);
+    a fine passo done con objects = nomi degli oggetti creati, oppure error con note."""
+    return _out(_call("set_step_status", id, status, objects, note))
+
+
+@mcp.tool()
+def get_plan() -> str:
+    """Piano corrente con stati, oggetti collegati e oggetti non piu' presenti."""
+    return _out(_call("get_plan"))
+
+
+@mcp.tool()
+def rollback_to_step(id: str, force: bool = False) -> str:
+    """Annulla il passo indicato e tutti i successivi, riportando il modello allo stato
+    precedente all'avvio del passo; i passi tornano pianificati. Rifiuta se nel
+    frattempo ci sono modifiche manuali (force=true per annullarle comunque) o se la
+    cronologia di undo non basta. Usalo solo su richiesta dell'utente."""
+    return _out(_call("rollback_to_step", id, force))
 
 
 def main():
