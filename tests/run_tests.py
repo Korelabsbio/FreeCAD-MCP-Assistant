@@ -314,6 +314,17 @@ def circle_sketch(body, plane, centers, r):
     return s
 
 
+def tip_name():
+    b = [x for x in App.ActiveDocument.Objects if x.TypeId == "PartDesign::Body"][0]
+    return b.Tip.Name if b.Tip else None
+
+
+def hole_centers(z=10, r=2):
+    """Centri (x, y) dei bordi circolari dei fori sulla faccia superiore, ordinati."""
+    e = o.find_edges({"type": "circle", "axis": "z", "z": z, "radius": r}, None)["edges"]
+    return sorted([round(c["center"][0], 3), round(c["center"][1], 3)] for c in e)
+
+
 def run_features():
     print("\n--- Feature (fase 4)")
     # rivoluzione e gola
@@ -385,12 +396,24 @@ def run_features():
     pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
     lp = o.linear_pattern([pk], "X", 3, None, 10, None, 1, None, None, "Fila")
     check("linear_pattern 3 fori passo 10", near(volume(lp["feature"]["name"]), 10000 - 3 * PI * 4 * 10), lp)
+    check("linear_pattern diventa il Tip", tip_name() == lp["feature"]["name"], tip_name())
+    check("linear_pattern: 3 fori visti da find_edges", hole_centers() == [[5, 12.5], [15, 12.5], [25, 12.5]],
+          hole_centers())
+    # diagnostica: sola direzione Y
+    body, pad, top = box("LY")
+    ps = circle_sketch(body, top, [(20, 6)], 2)
+    pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
+    lp = o.linear_pattern([pk], "Y", 2, None, 12, None, 1, None, None, "Colonna")
+    check("linear_pattern lungo Y: fori a y=6 e y=18", hole_centers() == [[20, 6], [20, 18]],
+          {"centri": hole_centers(), "volume": volume(lp["feature"]["name"])})
     body, pad, top = box("L2")
     ps = circle_sketch(body, top, [(5, 6)], 2)
     pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
     lp = o.linear_pattern([pk], "X", 3, 20, None, "Y", 2, None, 12, "Griglia")
     check("linear_pattern 3x2 (estensione 20, passo 12)",
-          near(volume(lp["feature"]["name"]), 10000 - 6 * PI * 4 * 10), lp)
+          near(volume(lp["feature"]["name"]), 10000 - 6 * PI * 4 * 10),
+          {"centri": hole_centers(), "volume": volume(lp["feature"]["name"]),
+           "params": lp["feature"]["params"]})
     expect_error("linear_pattern con length e spacing",
                  lambda: o.linear_pattern([pk], "X", 3, 20, 10), "ValueError")
 
@@ -404,6 +427,7 @@ def run_features():
     pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
     pp = o.polar_pattern([pk], "Z", 6, 360, "Corona")
     check("polar_pattern 6 fori", near(volume(pp["feature"]["name"]), PI * 400 * 5 - 6 * PI * 4 * 5), pp)
+    check("polar_pattern diventa il Tip", tip_name() == pp["feature"]["name"], tip_name())
 
     # specchiatura
     body, pad, top = box("M1")

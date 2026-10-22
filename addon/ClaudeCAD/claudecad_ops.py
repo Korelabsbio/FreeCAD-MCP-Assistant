@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 EXPORTED = [
     "version",
@@ -1275,6 +1275,9 @@ def _transformed(kind, features, label, configure):
             f.Label = label
         f.Originals = objs
         configure(f, body, objs)
+        # Il Body sposta il Tip solo sulle feature "solide"; alla creazione Originals
+        # e' vuoto e FreeCAD la scambia per un figlio di MultiTransform: Tip esplicito.
+        body.Tip = f
         return _finish(doc, f)
     return _transaction(f"{kind} {', '.join(features)}", op)
 
