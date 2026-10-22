@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -39,10 +39,38 @@ def _rpc():
     return xmlrpc.client.ServerProxy(f"http://{HOST}:{PORT}", allow_none=True)
 
 
-def _call(name, *args):
+_version_ok = False
+
+
+def _check_version():
+    """Alla prima chiamata verifica che FreeCAD abbia caricato l'addon della stessa
+    versione del server. Restituisce None se va bene, altrimenti un dict di errore."""
+    global _version_ok
+    if _version_ok:
+        return None
     try:
+        addon = _rpc().version().get("addon")
+    except xmlrpc.client.Fault:
+        addon = "precedente alla 0.2.0"
+    if addon != VERSION:
+        return {"ok": False, "error": (
+            f"FreeCAD ha caricato l'addon ClaudeCAD {addon}, ma il server MCP e' {VERSION}. "
+            "FreeCAD carica l'addon solo all'avvio: chiudi e riapri FreeCAD, poi riprova. "
+            "Nessuna modifica e' stata fatta al modello.")}
+    _version_ok = True
+    return None
+
+
+def _call(name, *args):
+    global _version_ok
+    try:
+        if name != "version":
+            mismatch = _check_version()
+            if mismatch:
+                return mismatch
         return getattr(_rpc(), name)(*args)
     except ConnectionRefusedError:
+        _version_ok = False  # FreeCAD riavviato: ricontrolla alla prossima chiamata
         return {"ok": False, "error": (
             f"FreeCAD non raggiungibile su {HOST}:{PORT}. "
             "Verifica che FreeCAD sia aperto e che la Report view mostri "
@@ -277,6 +305,106 @@ def promote_to_parameters(sketch: str, names: list[str] | None = None) -> str:
     con lo stesso nome e il valore attuale, e la collega. Se un parametro con quel
     nome esiste gia' con valore diverso, la quota viene saltata e segnalata."""
     return _out(_call("promote_to_parameters", sketch, names))
+
+
+# ------------------------------------------------------------ rivoluzioni
+
+@mcp.tool()
+def revolve(sketch: str, axis: str = "sketch_v", angle_deg: float = 360.0,
+            symmetric: bool = False, reversed: bool = False, label: str | None = None) -> str:
+    """Solido di rivoluzione dello sketch (pezzi torniti). axis: "sketch_v" o
+    "sketch_h" (assi dello sketch) oppure "X", "Y", "Z" (assi del Body).
+    Il profilo non deve attraversare l'asse."""
+    return _out(_call("revolve", sketch, axis, angle_deg, symmetric, reversed, label))
+
+
+@mcp.tool()
+def groove(sketch: str, axis: str = "sketch_v", angle_deg: float = 360.0,
+           symmetric: bool = False, reversed: bool = False, label: str | None = None) -> str:
+    """Asportazione di rivoluzione (gole, scanalature). Assi come revolve."""
+    return _out(_call("groove", sketch, axis, angle_deg, symmetric, reversed, label))
+
+
+# ------------------------------------------------------------ spigoli
+
+@mcp.tool()
+def find_edges(where: dict | None = None, body: str | None = None) -> str:
+    """Spigoli del solido corrente con nome (EdgeN), tipo, lunghezza, estremi o
+    centro/raggio, direzione, bounding box. Filtri in where (tutti opzionali):
+      "type": "line" | "circle" | "other"
+      "parallel_to": "x" | "y" | "z"  (solo linee, per direzione)
+      "axis": "x" | "y" | "z"  (solo cerchi, per asse del cerchio)
+      "x" / "y" / "z": valore  -> spigolo interamente a quella coordinata
+      "x_min", "x_max", ... -> spigolo dentro i limiti
+      "radius", "length", "tolerance" (default 0.001)
+    Esempi: {"parallel_to": "z"} spigoli verticali; {"type": "line", "z": 6} spigoli
+    dritti della faccia a z=6. body serve solo se il documento ha piu' Body.
+    Usalo sempre prima di fillet e chamfer: i nomi EdgeN cambiano dopo ogni feature."""
+    return _out(_call("find_edges", where, body))
+
+
+@mcp.tool()
+def fillet(edges: list[str], radius_mm: float, label: str | None = None,
+           body: str | None = None) -> str:
+    """Raccordo sugli spigoli indicati (nomi da find_edges)."""
+    return _out(_call("fillet", edges, radius_mm, label, body))
+
+
+@mcp.tool()
+def chamfer(edges: list[str], size_mm: float, size2_mm: float | None = None,
+            angle_deg: float | None = None, label: str | None = None,
+            body: str | None = None) -> str:
+    """Smusso sugli spigoli indicati (nomi da find_edges): a distanza uguale (solo
+    size_mm), a due distanze (size2_mm) o a distanza e angolo (angle_deg)."""
+    return _out(_call("chamfer", edges, size_mm, size2_mm, angle_deg, label, body))
+
+
+# ------------------------------------------------------------ fori
+
+@mcp.tool()
+def hole(sketch: str, diameter_mm: float | None = None, thread: str | None = None,
+         depth_mm: float | None = None, through_all: bool = False, cut: str | None = None,
+         cut_diameter_mm: float | None = None, cut_depth_mm: float | None = None,
+         countersink_angle_deg: float | None = None, reversed: bool = False,
+         label: str | None = None) -> str:
+    """Foro PartDesign su ogni cerchio dello sketch (il centro conta, il raggio no).
+    Indica diameter_mm oppure thread ISO con passo (es. "M6x1.0", "M8x1.25"): il filetto
+    non e' modellato, il foro e' al diametro di preforatura. Profondita': depth_mm oppure
+    through_all. cut: "counterbore" (lamatura: cut_diameter_mm e cut_depth_mm) o
+    "countersink" (svasatura: cut_diameter_mm, countersink_angle_deg opzionale).
+    Fora nel verso opposto alla normale dello sketch; reversed lo inverte."""
+    return _out(_call("hole", sketch, diameter_mm, thread, depth_mm, through_all, cut,
+                      cut_diameter_mm, cut_depth_mm, countersink_angle_deg, reversed, label))
+
+
+# ------------------------------------------------------------ pattern
+
+@mcp.tool()
+def linear_pattern(features: list[str], direction: str, count: int,
+                   length_mm: float | None = None, spacing_mm: float | None = None,
+                   direction2: str | None = None, count2: int = 1,
+                   length2_mm: float | None = None, spacing2_mm: float | None = None,
+                   label: str | None = None) -> str:
+    """Ripete le feature in linea. direction: "X", "Y", "Z" o "sketch_h"/"sketch_v"
+    (assi dello sketch della prima feature). count: numero totale di copie, originale
+    compreso. Indica length_mm (distanza tra prima e ultima copia) oppure spacing_mm
+    (passo). Seconda direzione opzionale con direction2, count2, length2_mm/spacing2_mm."""
+    return _out(_call("linear_pattern", features, direction, count, length_mm, spacing_mm,
+                      direction2, count2, length2_mm, spacing2_mm, label))
+
+
+@mcp.tool()
+def polar_pattern(features: list[str], axis: str, count: int, angle_deg: float = 360.0,
+                  label: str | None = None) -> str:
+    """Ripete le feature attorno a un asse ("X", "Y", "Z", "sketch_h", "sketch_v").
+    count copie, originale compreso, distribuite su angle_deg (360 = giro completo)."""
+    return _out(_call("polar_pattern", features, axis, count, angle_deg, label))
+
+
+@mcp.tool()
+def mirror(features: list[str], plane: str, label: str | None = None) -> str:
+    """Specchia le feature rispetto a "XY", "XZ", "YZ" o a un piano datum (per nome)."""
+    return _out(_call("mirror", features, plane, label))
 
 
 def main():

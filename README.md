@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.3.0** (fase 2: parametri). Fase 1 verificata su FreeCAD 1.1.3.
+Versione **0.4.0** (fase 4: feature). Fasi 1 e 2 verificate su FreeCAD 1.1.3.
 
 ## Contenuto
 
@@ -18,14 +18,16 @@ Versione **0.3.0** (fase 2: parametri). Fase 1 verificata su FreeCAD 1.1.3.
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (26)
+## Strumenti (35)
 
 | Gruppo | Strumenti |
 |---|---|
 | Stato | `version`, `get_state`, `sketch_status`, `recompute` |
 | Documento | `new_document`, `create_body`, `create_datum_plane` |
 | Sketch | `create_sketch`, `add_geometry`, `add_constraints`, `set_datum`, `delete_constraints`, `delete_geometry` |
-| Feature | `pad`, `pocket` (anche `through_all`), `edit_feature` |
+| Feature | `pad`, `pocket` (anche `through_all`), `edit_feature`, `revolve`, `groove`, `hole` |
+| Spigoli | `find_edges`, `fillet`, `chamfer` |
+| Pattern | `linear_pattern`, `polar_pattern`, `mirror` |
 | File | `save_document`, `export` (STEP, STL) |
 | Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters` |
 | Altro | `undo`, `screenshot` |
@@ -46,6 +48,26 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
   si cambia il parametro, oppure si scollega con `unlink_parameter`.
 - `delete_parameter` rifiuta di eliminare un parametro usato, salvo `force=true`.
 - Il foglio è uno Spreadsheet normale: si può modificare anche a mano in FreeCAD.
+
+## Feature della fase 4
+
+- `revolve` / `groove`: asse `sketch_v`, `sketch_h` (assi dello sketch) o `X`, `Y`, `Z` (assi del Body).
+- `find_edges(where)`: spigoli del solido corrente filtrati per geometria
+  (`type`, `parallel_to` per le linee, `axis` per i cerchi, `x`/`y`/`z`, limiti
+  `x_min`…`z_max`, `radius`, `length`). I nomi `EdgeN` cambiano dopo ogni
+  feature: `fillet` e `chamfer` vanno sempre preceduti da `find_edges`.
+- `hole`: un foro per ogni cerchio dello sketch; diametro libero o filettatura
+  ISO con passo (`M6x1.0`). Il filetto non è modellato: il foro è al diametro
+  di preforatura e la filettatura resta nelle proprietà. Lamatura e svasatura.
+  Fondo piatto.
+- `linear_pattern` (una o due direzioni, estensione o passo), `polar_pattern`, `mirror`.
+- Raggi, smussi, diametri, numero di copie si collegano ai parametri con `link_to_parameter`.
+
+## Controllo di versione
+
+Alla prima chiamata il server MCP verifica che FreeCAD abbia caricato l'addon
+della sua stessa versione. Se no, ogni strumento risponde «riavvia FreeCAD»
+senza toccare il modello.
 
 ## Regole di scrittura su disco
 
@@ -91,7 +113,7 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`69/69 test superati` (35 fase 1, 34 fase 2).
+`96/96 test superati` (35 fase 1, 34 fase 2, 27 fase 4).
 
 ## Installazione da zero
 
@@ -111,7 +133,6 @@ Vedi la cronologia: addon con junction nella cartella `Mod`
 ## Prossimi passi
 
 - Fase 3: pannello ad albero del piano.
-- Fase 4: revolve, fillet, chamfer, pattern, `PartDesign::Hole`.
 
 ## Regole di lavoro consigliate (Progetto / CLAUDE.md)
 

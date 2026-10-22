@@ -288,9 +288,138 @@ def run_params():
     check("dopo riapertura: collegamenti attivi", near(cx, 45.0), cx)
 
 
+def rect(sketch, x0, y0, w, h):
+    o.add_geometry(sketch, [
+        {"type": "line", "p1": [x0, y0], "p2": [x0 + w, y0]},
+        {"type": "line", "p1": [x0 + w, y0], "p2": [x0 + w, y0 + h]},
+        {"type": "line", "p1": [x0 + w, y0 + h], "p2": [x0, y0 + h]},
+        {"type": "line", "p1": [x0, y0 + h], "p2": [x0, y0]}])
+    o.add_constraints(sketch, [{"type": "Coincident", "args": [i, 2, (i + 1) % 4, 1]} for i in range(4)])
+
+
+def box(name):
+    """Documento nuovo con parallelepipedo 40x25x10 e piano datum sulla faccia superiore."""
+    o.new_document(name)
+    body = o.create_body("Blocco")["body"]
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    rect(sk, 0, 0, 40, 25)
+    pad = o.pad(sk, 10, False, False, "Base")["feature"]["name"]
+    top = o.create_datum_plane(body, "XY_Plane", 10, 0, 0, "Sopra")["plane"]
+    return body, pad, top
+
+
+def circle_sketch(body, plane, centers, r):
+    s = o.create_sketch(body, plane)["sketch"]
+    o.add_geometry(s, [{"type": "circle", "center": list(c), "r": r} for c in centers])
+    return s
+
+
+def run_features():
+    print("\n--- Feature (fase 4)")
+    # rivoluzione e gola
+    o.new_document("R")
+    body = o.create_body("Albero")["body"]
+    sk = o.create_sketch(body, "XZ_Plane")["sketch"]
+    rect(sk, 0, 0, 10, 20)
+    rv = o.revolve(sk, "sketch_v", 360, False, False, "Cilindro")
+    check("revolve valido", rv["ok"], rv)
+    check("revolve: cilindro r10 h20", near(volume(rv["feature"]["name"]), PI * 100 * 20), rv)
+    gs = o.create_sketch(body, "XZ_Plane")["sketch"]
+    rect(gs, 8, 8, 2, 4)
+    gr = o.groove(gs, "sketch_v", 360, False, False, "Gola")
+    check("groove: gola 8..10 x 4", near(volume(gr["feature"]["name"]), PI * 100 * 20 - PI * 36 * 4), gr)
+    expect_error("revolve con asse non valido", lambda: o.revolve(sk, "W"), "ValueError")
+
+    # find_edges e raccordo collegato a parametro
+    body, pad, top = box("F")
+    v = o.find_edges({"parallel_to": "z"}, None)
+    check("find_edges: 4 spigoli verticali", v["count"] == 4, v)
+    t = o.find_edges({"type": "line", "z": 10}, None)
+    check("find_edges: 4 spigoli superiori", t["count"] == 4, t)
+    check("find_edges: 12 spigoli totali", v["total_edges"] == 12, v["total_edges"])
+    names = [e["name"] for e in v["edges"]]
+    fl = o.fillet(names, 3, "Raccordo", None)
+    fname = fl["feature"]["name"]
+    check("fillet r=3 sui verticali", near(volume(fname), 10000 - 40 * (9 - PI * 9 / 4)), fl)
+    check("fillet: params con raggio", fl["feature"]["params"].get("Radius") == 3.0, fl["feature"])
+    o.set_parameter("r_racc", 3, "mm", "raggio raccordi")
+    o.link_to_parameter(fname, "Radius", "r_racc")
+    o.set_parameter("r_racc", 2, "mm", None)
+    check("fillet collegato a parametro: r=2", near(volume(fname), 10000 - 40 * (4 - PI)), volume(fname))
+    expect_error("fillet su spigolo inesistente", lambda: o.fillet(["Edge999"], 1), "ValueError")
+
+    # smussi
+    body, pad, top = box("C1")
+    names = [e["name"] for e in o.find_edges({"parallel_to": "z"}, None)["edges"]]
+    ch = o.chamfer(names, 2, None, None, "Smusso", None)
+    check("chamfer 2 mm sui verticali", near(volume(ch["feature"]["name"]), 10000 - 4 * 2 * 10), ch)
+    body, pad, top = box("C2")
+    names = [e["name"] for e in o.find_edges({"parallel_to": "z"}, None)["edges"]]
+    ch = o.chamfer(names, 2, 3, None, "Smusso2", None)
+    check("chamfer 2 x 3 mm", near(volume(ch["feature"]["name"]), 10000 - 4 * 3 * 10), ch)
+    expect_error("chamfer con size2 e angle", lambda: o.chamfer(names, 1, 2, 45), "ValueError")
+
+    # fori
+    body, pad, top = box("H1")
+    hs = circle_sketch(body, top, [(20, 12.5)], 3)
+    h = o.hole(hs, 6, None, None, True, None, None, None, None, False, "Foro")
+    check("hole d6 passante", near(volume(h["feature"]["name"]), 10000 - PI * 9 * 10), h)
+    body, pad, top = box("H2")
+    hs = circle_sketch(body, top, [(20, 12.5)], 3)
+    h = o.hole(hs, 6, None, None, True, "counterbore", 10, 3, None, False, "Lamato")
+    check("hole lamato d6 / d10x3",
+          near(volume(h["feature"]["name"]), 10000 - (PI * 25 * 3 + PI * 9 * 7)), h)
+    body, pad, top = box("H3")
+    hs = circle_sketch(body, top, [(10, 12.5), (30, 12.5)], 3)
+    h = o.hole(hs, None, "M6x1.0", 8, False, None, None, None, None, False, "M6")
+    d = h["feature"]["params"].get("Diameter", 0)
+    check("hole M6: diametro di preforatura ~5", h["ok"] and 4.9 <= d <= 5.1, h)
+    check("hole M6: due fori ciechi da 8", near(volume(h["feature"]["name"]), 10000 - 2 * PI * (d / 2) ** 2 * 8, 0.05), h)
+    check("hole M6: ThreadSize registrata", h["feature"]["params"].get("ThreadSize") == "M6x1.0", h["feature"])
+    expect_error("hole con diametro e thread", lambda: o.hole(hs, 6, "M6x1.0", 8), "ValueError")
+    expect_error("hole M6 senza passo", lambda: o.hole(hs, None, "M6", 8), "ValueError")
+
+    # pattern lineare
+    body, pad, top = box("L1")
+    ps = circle_sketch(body, top, [(5, 12.5)], 2)
+    pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
+    lp = o.linear_pattern([pk], "X", 3, None, 10, None, 1, None, None, "Fila")
+    check("linear_pattern 3 fori passo 10", near(volume(lp["feature"]["name"]), 10000 - 3 * PI * 4 * 10), lp)
+    body, pad, top = box("L2")
+    ps = circle_sketch(body, top, [(5, 6)], 2)
+    pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
+    lp = o.linear_pattern([pk], "X", 3, 20, None, "Y", 2, None, 12, "Griglia")
+    check("linear_pattern 3x2 (estensione 20, passo 12)",
+          near(volume(lp["feature"]["name"]), 10000 - 6 * PI * 4 * 10), lp)
+    expect_error("linear_pattern con length e spacing",
+                 lambda: o.linear_pattern([pk], "X", 3, 20, 10), "ValueError")
+
+    # pattern polare
+    o.new_document("P2")
+    body = o.create_body("Flangia")["body"]
+    fs = circle_sketch(body, "XY_Plane", [(0, 0)], 20)
+    o.pad(fs, 5, False, False, "Disco")
+    top = o.create_datum_plane(body, "XY_Plane", 5, 0, 0, "Sopra")["plane"]
+    ps = circle_sketch(body, top, [(12, 0)], 2)
+    pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
+    pp = o.polar_pattern([pk], "Z", 6, 360, "Corona")
+    check("polar_pattern 6 fori", near(volume(pp["feature"]["name"]), PI * 400 * 5 - 6 * PI * 4 * 5), pp)
+
+    # specchiatura
+    body, pad, top = box("M1")
+    mid = o.create_datum_plane(body, "YZ_Plane", 20, 0, 0, "Mezzeria")["plane"]
+    ps = circle_sketch(body, top, [(10, 12.5)], 2)
+    pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
+    mr = o.mirror([pk], mid, "Specchio")
+    check("mirror su piano datum x=20", near(volume(mr["feature"]["name"]), 10000 - 2 * PI * 4 * 10), mr)
+    after = o.find_edges({"type": "circle", "axis": "z", "z": 10, "radius": 2}, None)
+    check("dopo mirror: 2 bordi di foro sopra", after["count"] == 2, after)
+
+
 try:
     run()
     run_params()
+    run_features()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

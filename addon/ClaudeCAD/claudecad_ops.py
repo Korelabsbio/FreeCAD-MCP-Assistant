@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 EXPORTED = [
     "version",
@@ -50,6 +50,15 @@ EXPORTED = [
     "unlink_parameter",
     "delete_parameter",
     "promote_to_parameters",
+    "revolve",
+    "groove",
+    "find_edges",
+    "fillet",
+    "chamfer",
+    "hole",
+    "linear_pattern",
+    "polar_pattern",
+    "mirror",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -231,6 +240,13 @@ def _target_path(path, extensions, overwrite):
 
 # ---------------------------------------------------------------- descrizioni
 
+_QTY_PROPS = ("Radius", "Size", "Size2", "Angle", "Diameter", "Depth",
+              "HoleCutDiameter", "HoleCutDepth")
+_PLAIN_PROPS = ("DepthType", "ThreadType", "ThreadSize", "Threaded", "HoleCutType",
+                "ChamferType", "Mode", "Occurrences")
+_PARAM_FEATURES = ("PartDesign::Fillet", "PartDesign::Chamfer", "PartDesign::LinearPattern",
+                   "PartDesign::PolarPattern", "PartDesign::Mirrored")
+
 def _feature_params(o):
     p = {}
     props = o.PropertiesList
@@ -243,6 +259,20 @@ def _feature_params(o):
         p["length_mm"] = _r(o.Length.Value)
     if "Length2" in props and p.get("SideType") == "Two sides":
         p["length2_mm"] = _r(o.Length2.Value)
+    for name in _QTY_PROPS:
+        if name in props:
+            v = getattr(o, name)
+            p[name] = _r(v.Value if hasattr(v, "Value") else v)
+    for name in _PLAIN_PROPS:
+        if name in props:
+            p[name] = getattr(o, name)
+    if o.TypeId in ("PartDesign::LinearPattern", "PartDesign::PolarPattern") and "Offset" in props:
+        p["Offset"] = _r(o.Offset.Value)
+    if "Originals" in props:
+        p["originals"] = [x.Name for x in o.Originals]
+    if "Base" in props and isinstance(o.Base, tuple) and o.Base and hasattr(o.Base[0], "Name"):
+        p["base"] = o.Base[0].Name
+        p["edges"] = list(o.Base[1])
     exprs = _expressions(o)
     if exprs:
         p["expressions"] = exprs
@@ -257,6 +287,8 @@ def _obj_info(o):
     if getattr(o, "Profile", None):
         prof = o.Profile[0] if isinstance(o.Profile, tuple) else o.Profile
         info["profile"] = prof.Name
+        info["params"] = _feature_params(o)
+    elif o.TypeId in _PARAM_FEATURES:
         info["params"] = _feature_params(o)
     if o.TypeId == "Sketcher::SketchObject":
         info["dof"] = o.DoF
@@ -960,3 +992,336 @@ def promote_to_parameters(sketch, names=None):
         return {"ok": not errors, "promoted": done, "skipped": skipped,
                 "errors": errors, "volumes_mm3": volumes, "status": _sketch_report(s)}
     return _transaction(f"parametrizza {sketch}", op)
+
+
+# ---------------------------------------------------------------- feature fase 4
+
+_SKETCH_AXES = {"sketch_h": "H_Axis", "sketch_v": "V_Axis"}
+_ORIGIN_AXES = {"X": "X_Axis", "Y": "Y_Axis", "Z": "Z_Axis"}
+_ORIGIN_PLANES_SHORT = {"XY": "XY_Plane", "XZ": "XZ_Plane", "YZ": "YZ_Plane"}
+_TOL = 1e-4
+
+
+def _body_of(o):
+    body = o.getParentGeoFeatureGroup()
+    if body is None or body.TypeId != "PartDesign::Body":
+        raise RuntimeError(f"{o.Name} non appartiene a un Body")
+    return body
+
+
+def _default_body(body=None):
+    if body:
+        return _obj(body)
+    bodies = [o for o in _doc().Objects if o.TypeId == "PartDesign::Body"]
+    if len(bodies) != 1:
+        raise ValueError(f"il documento ha {len(bodies)} Body: indica quale con il parametro body")
+    return bodies[0]
+
+
+def _axis_ref(body, sketch, axis):
+    """Riferimento (oggetto, [sottoelemento]) per assi di rivoluzione e direzioni."""
+    if axis in _SKETCH_AXES:
+        if sketch is None:
+            raise ValueError(f"l'asse '{axis}' richiede uno sketch")
+        return (sketch, [_SKETCH_AXES[axis]])
+    key = str(axis).upper()
+    if key in _ORIGIN_AXES:
+        for f in body.Origin.OriginFeatures:
+            if getattr(f, "Role", "") == _ORIGIN_AXES[key]:
+                return (f, [""])
+    raise ValueError(f"asse '{axis}' non valido: usa sketch_h, sketch_v, X, Y o Z")
+
+
+def _plane_ref(body, plane):
+    key = str(plane).upper()
+    if key in _ORIGIN_PLANES_SHORT:
+        return (_origin_plane(body, _ORIGIN_PLANES_SHORT[key]), [""])
+    if plane in ORIGIN_PLANES:
+        return (_origin_plane(body, plane), [""])
+    return (_obj(plane), [""])
+
+
+def _set_if(o, prop, value):
+    if prop in o.PropertiesList:
+        setattr(o, prop, value)
+        return True
+    return False
+
+
+def _finish(doc, f):
+    doc.recompute()
+    return {"ok": bool(f.isValid()), "feature": _obj_info(f)}
+
+
+# --- rivoluzioni
+
+def _revolution(kind, sketch, axis, angle_deg, symmetric, reversed_, label):
+    def op(doc):
+        s = _obj(sketch)
+        body = _body_of(s)
+        f = body.newObject(f"PartDesign::{kind}", kind)
+        if label:
+            f.Label = label
+        f.Profile = s
+        f.ReferenceAxis = _axis_ref(body, s, axis)
+        f.Angle = float(angle_deg)
+        if symmetric:
+            if not _set_if(f, "SideType", "Symmetric"):
+                _set_if(f, "Midplane", True)
+        _set_if(f, "Reversed", bool(reversed_))
+        s.Visibility = False
+        return _finish(doc, f)
+    return _transaction(f"{kind.lower()} {sketch}", op)
+
+
+def revolve(sketch, axis="sketch_v", angle_deg=360.0, symmetric=False, reversed=False, label=None):
+    return _revolution("Revolution", sketch, axis, angle_deg, symmetric, reversed, label)
+
+
+def groove(sketch, axis="sketch_v", angle_deg=360.0, symmetric=False, reversed=False, label=None):
+    return _revolution("Groove", sketch, axis, angle_deg, symmetric, reversed, label)
+
+
+# --- spigoli
+
+def _edge_info(i, e):
+    c = e.Curve
+    info = {"name": f"Edge{i + 1}", "length": _r(e.Length)}
+    if isinstance(c, Part.Line):
+        a, b = e.Vertexes[0].Point, e.Vertexes[-1].Point
+        d = (b - a)
+        if d.Length > 0:
+            d.normalize()
+        info.update(type="line", start=[_r(a.x), _r(a.y), _r(a.z)], end=[_r(b.x), _r(b.y), _r(b.z)],
+                    direction=[_r(d.x), _r(d.y), _r(d.z)])
+    elif isinstance(c, Part.Circle):
+        info.update(type="circle", center=[_r(c.Center.x), _r(c.Center.y), _r(c.Center.z)],
+                    radius=_r(c.Radius), axis=[_r(c.Axis.x), _r(c.Axis.y), _r(c.Axis.z)],
+                    full=len(e.Vertexes) <= 1 or e.Vertexes[0].Point.isEqual(e.Vertexes[-1].Point, _TOL))
+    else:
+        info["type"] = "other"
+    bb = e.BoundBox
+    info["bbox"] = [_r(bb.XMin), _r(bb.YMin), _r(bb.ZMin), _r(bb.XMax), _r(bb.YMax), _r(bb.ZMax)]
+    return info
+
+
+def _edge_matches(info, where, tol):
+    axis_idx = {"x": 0, "y": 1, "z": 2}
+    t = where.get("type")
+    if t and info["type"] != t:
+        return False
+    par = where.get("parallel_to")  # solo linee
+    if par:
+        i = axis_idx[par.lower()]
+        if info["type"] != "line" or abs(abs(info["direction"][i]) - 1) > tol:
+            return False
+    ax = where.get("axis")  # solo cerchi: asse del cerchio
+    if ax:
+        i = axis_idx[ax.lower()]
+        if info["type"] != "circle" or abs(abs(info["axis"][i]) - 1) > tol:
+            return False
+    bb = info["bbox"]
+    for k, i in axis_idx.items():
+        if k in where:  # tutto lo spigolo alla coordinata indicata
+            v = float(where[k])
+            if abs(bb[i] - v) > tol or abs(bb[i + 3] - v) > tol:
+                return False
+        if f"{k}_min" in where and bb[i] < float(where[f"{k}_min"]) - tol:
+            return False
+        if f"{k}_max" in where and bb[i + 3] > float(where[f"{k}_max"]) + tol:
+            return False
+    if "radius" in where and (info["type"] != "circle" or abs(info["radius"] - float(where["radius"])) > tol):
+        return False
+    if "length" in where and abs(info["length"] - float(where["length"])) > tol:
+        return False
+    return True
+
+
+def find_edges(where=None, body=None):
+    """Spigoli del solido corrente (Tip del Body) filtrati per criteri geometrici."""
+    b = _default_body(body)
+    tip = b.Tip
+    if tip is None or tip.Shape.isNull() or not tip.Shape.Solids:
+        raise ValueError(f"{b.Name} non ha ancora un solido")
+    where = dict(where or {})
+    tol = float(where.pop("tolerance", 1e-3))
+    edges = [_edge_info(i, e) for i, e in enumerate(tip.Shape.Edges)]
+    found = [e for e in edges if _edge_matches(e, where, tol)]
+    return {"ok": True, "body": b.Name, "solid": tip.Name, "total_edges": len(edges),
+            "count": len(found), "edges": found}
+
+
+def _dressup(kind, edges, body, label, configure):
+    def op(doc):
+        b = _default_body(body)
+        tip = b.Tip
+        n = len(tip.Shape.Edges)
+        bad = [e for e in edges if not (str(e).startswith("Edge") and str(e)[4:].isdigit()
+                                         and 1 <= int(str(e)[4:]) <= n)]
+        if not edges or bad:
+            raise ValueError(f"spigoli non validi per {tip.Name} (Edge1..Edge{n}): {bad or 'nessuno'}. "
+                             "Usa find_edges")
+        f = b.newObject(f"PartDesign::{kind}", kind)
+        if label:
+            f.Label = label
+        f.Base = (tip, [str(e) for e in edges])
+        configure(f)
+        return _finish(doc, f)
+    return _transaction(f"{kind.lower()} {len(edges)} spigoli", op)
+
+
+def fillet(edges, radius_mm, label=None, body=None):
+    def cfg(f):
+        f.Radius = float(radius_mm)
+    return _dressup("Fillet", edges, body, label, cfg)
+
+
+def chamfer(edges, size_mm, size2_mm=None, angle_deg=None, label=None, body=None):
+    if size2_mm is not None and angle_deg is not None:
+        raise ValueError("indica size2_mm oppure angle_deg, non entrambi")
+
+    def cfg(f):
+        if size2_mm is not None:
+            f.ChamferType = "Two distances"
+            f.Size2 = float(size2_mm)
+        elif angle_deg is not None:
+            f.ChamferType = "Distance and Angle"
+            f.Angle = float(angle_deg)
+        else:
+            f.ChamferType = "Equal distance"
+        f.Size = float(size_mm)
+    return _dressup("Chamfer", edges, body, label, cfg)
+
+
+# --- fori
+
+def hole(sketch, diameter_mm=None, thread=None, depth_mm=None, through_all=False, cut=None,
+         cut_diameter_mm=None, cut_depth_mm=None, countersink_angle_deg=None, reversed=False,
+         label=None):
+    """Foro PartDesign su ogni cerchio dello sketch. thread: es. 'M6x1.0' (senza
+    geometria del filetto: diametro di preforatura). cut: counterbore | countersink."""
+    if (diameter_mm is None) == (thread is None):
+        raise ValueError("indica diameter_mm oppure thread, non entrambi")
+    if not through_all and depth_mm is None:
+        raise ValueError("indica depth_mm oppure through_all=true")
+    if cut not in (None, "counterbore", "countersink"):
+        raise ValueError("cut deve essere 'counterbore', 'countersink' o null")
+    if cut and cut_diameter_mm is None:
+        raise ValueError("cut richiede cut_diameter_mm")
+    if cut == "counterbore" and cut_depth_mm is None:
+        raise ValueError("counterbore richiede cut_depth_mm")
+
+    def op(doc):
+        s = _obj(sketch)
+        body = _body_of(s)
+        h = body.newObject("PartDesign::Hole", "Hole")
+        if label:
+            h.Label = label
+        h.Profile = s
+        try:
+            h.BaseProfileType = "Circles and Arcs"
+        except Exception:
+            pass
+        if thread:
+            for ttype in ("ISOMetricProfile", "ISOMetricFineProfile"):
+                h.ThreadType = ttype
+                if thread in h.getEnumerationsOfProperty("ThreadSize"):
+                    break
+            else:
+                raise ValueError(f"filettatura '{thread}' non trovata (es. M6x1.0, M8x1.25, M8x1.0)")
+            h.ThreadSize = thread
+            h.Threaded = True
+            h.ModelThread = False
+        else:
+            h.ThreadType = "None"
+            h.Diameter = float(diameter_mm)
+        if through_all:
+            h.DepthType = "ThroughAll"
+        else:
+            h.DepthType = "Dimension"
+            h.Depth = float(depth_mm)
+        h.DrillPoint = "Flat"
+        if cut:
+            h.HoleCutType = "Counterbore" if cut == "counterbore" else "Countersink"
+            h.HoleCutDiameter = float(cut_diameter_mm)
+            if cut_depth_mm is not None:
+                h.HoleCutDepth = float(cut_depth_mm)
+            if countersink_angle_deg is not None:
+                h.HoleCutCountersinkAngle = float(countersink_angle_deg)
+        else:
+            h.HoleCutType = "None"
+        _set_if(h, "Reversed", bool(reversed))
+        s.Visibility = False
+        res = _finish(doc, h)
+        if thread:
+            res["thread_note"] = (f"filettatura {thread} registrata senza geometria: foro al diametro "
+                                  f"di preforatura {_r(h.Diameter.Value)} mm")
+        return res
+    return _transaction(f"foro {sketch}", op)
+
+
+# --- pattern e specchiature
+
+def _transformed(kind, features, label, configure):
+    def op(doc):
+        objs = [_obj(n) for n in features]
+        if not objs:
+            raise ValueError("indica almeno una feature")
+        body = _body_of(objs[0])
+        if any(_body_of(o) is not body for o in objs):
+            raise ValueError("le feature devono appartenere allo stesso Body")
+        f = body.newObject(f"PartDesign::{kind}", kind)
+        if label:
+            f.Label = label
+        f.Originals = objs
+        configure(f, body, objs)
+        return _finish(doc, f)
+    return _transaction(f"{kind} {', '.join(features)}", op)
+
+
+def _sketch_of(objs):
+    for o in objs:
+        prof = getattr(o, "Profile", None)
+        if prof:
+            return prof[0] if isinstance(prof, tuple) else prof
+    return None
+
+
+def _pattern_mode(f, suffix, length_mm, spacing_mm):
+    if (length_mm is None) == (spacing_mm is None):
+        raise ValueError("indica length_mm (estensione totale) oppure spacing_mm (passo), non entrambi")
+    if spacing_mm is not None:
+        setattr(f, "Mode" + suffix, "Spacing")
+        setattr(f, "Offset" + suffix, float(spacing_mm))
+    else:
+        setattr(f, "Mode" + suffix, "Extent")
+        setattr(f, "Length" + suffix, float(length_mm))
+
+
+def linear_pattern(features, direction, count, length_mm=None, spacing_mm=None, direction2=None,
+                   count2=1, length2_mm=None, spacing2_mm=None, label=None):
+    def cfg(f, body, objs):
+        sk = _sketch_of(objs)
+        f.Direction = _axis_ref(body, sk, direction)
+        _pattern_mode(f, "", length_mm, spacing_mm)
+        f.Occurrences = int(count)
+        if direction2:
+            f.Direction2 = _axis_ref(body, sk, direction2)
+            _pattern_mode(f, "2", length2_mm, spacing2_mm)
+            f.Occurrences2 = int(count2)
+    return _transformed("LinearPattern", features, label, cfg)
+
+
+def polar_pattern(features, axis, count, angle_deg=360.0, label=None):
+    def cfg(f, body, objs):
+        f.Axis = _axis_ref(body, _sketch_of(objs), axis)
+        _set_if(f, "Mode", "Extent")
+        f.Angle = float(angle_deg)
+        f.Occurrences = int(count)
+    return _transformed("PolarPattern", features, label, cfg)
+
+
+def mirror(features, plane, label=None):
+    def cfg(f, body, objs):
+        f.MirrorPlane = _plane_ref(body, plane)
+    return _transformed("Mirrored", features, label, cfg)
