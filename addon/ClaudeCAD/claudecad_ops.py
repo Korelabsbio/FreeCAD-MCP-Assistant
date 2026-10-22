@@ -14,13 +14,14 @@ Scrittura su disco (save_document, export): solo dentro la cartella di lavoro
 import base64
 import math
 import os
+import re
 import tempfile
 
 import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 EXPORTED = [
     "version",
@@ -43,6 +44,12 @@ EXPORTED = [
     "save_document",
     "export",
     "screenshot",
+    "set_parameter",
+    "get_parameters",
+    "link_to_parameter",
+    "unlink_parameter",
+    "delete_parameter",
+    "promote_to_parameters",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -148,11 +155,40 @@ def _constraint_value(c):
     return {"value": _r(c.Value), "unit": "mm"}
 
 
+def _expressions(o):
+    """{percorso senza punto iniziale: espressione} dal motore delle espressioni."""
+    out = {}
+    for item in getattr(o, "ExpressionEngine", []) or []:
+        path, expr = item[0], item[1]
+        out[str(path).lstrip(".")] = expr
+    return out
+
+
+def _constraint_paths(s, idx):
+    c = s.Constraints[idx]
+    paths = [f"Constraints[{idx}]"]
+    if c.Name:
+        paths.insert(0, f"Constraints.{c.Name}")
+    return paths
+
+
+def _constraint_expression(s, idx, exprs=None):
+    exprs = _expressions(s) if exprs is None else exprs
+    for p in _constraint_paths(s, idx):
+        if p in exprs:
+            return exprs[p]
+    return None
+
+
 def _named_dimensions(s):
     dims = {}
-    for c in s.Constraints:
+    exprs = _expressions(s)
+    for i, c in enumerate(s.Constraints):
         val = _constraint_value(c)
         if c.Name and val is not None:
+            expr = _constraint_expression(s, i, exprs)
+            if expr:
+                val = dict(val, expression=expr)
             dims[c.Name] = val
     return dims
 
@@ -207,6 +243,9 @@ def _feature_params(o):
         p["length_mm"] = _r(o.Length.Value)
     if "Length2" in props and p.get("SideType") == "Two sides":
         p["length2_mm"] = _r(o.Length2.Value)
+    exprs = _expressions(o)
+    if exprs:
+        p["expressions"] = exprs
     return p
 
 
@@ -265,6 +304,9 @@ def _sketch_report(s):
         val = _constraint_value(c)
         if val is not None:
             item.update(val)
+            expr = _constraint_expression(s, i)
+            if expr:
+                item["expression"] = expr
         cons.append(item)
     return {
         "ok": code == 0,
@@ -305,9 +347,11 @@ def get_state():
             "tip": b.Tip.Name if b.Tip else None,
             "features": [_obj_info(o) for o in b.Group if o.TypeId != "App::Origin"],
         })
-    others = [_obj_info(o) for o in doc.RootObjects if o.TypeId != "PartDesign::Body"]
+    others = [_obj_info(o) for o in doc.RootObjects
+              if o.TypeId != "PartDesign::Body" and o.Name != SHEET_NAME]
     state = {"ok": True, "document": doc.Name, "file": doc.FileName or None,
              "workspace_root": _workspace_root(), "bodies": bodies,
+             "parameters": _list_parameters(doc) if _sheet(doc) else [],
              "other_root_objects": others}
     try:  # disponibile solo con GUI
         import FreeCADGui as Gui
@@ -424,6 +468,11 @@ def set_datum(sketch, constraint, value):
         c = s.Constraints[idx]
         if c.Type not in DATUM_TYPES:
             raise ValueError(f"il vincolo {idx} ({c.Type}) non ha un valore modificabile")
+        expr = _constraint_expression(s, idx)
+        if expr:
+            raise PermissionError(
+                f"la quota {c.Name or idx} e' guidata dall'espressione '{expr}': "
+                "cambia il parametro con set_parameter, oppure scollegala con unlink_parameter")
         old = _constraint_value(c)
         val = math.radians(float(value)) if c.Type == "Angle" else float(value)
         s.setDatum(idx, val)
@@ -527,6 +576,11 @@ def edit_feature(feature, length_mm=None, mode=None, symmetric=None, reversed=No
         kind = f.TypeId.split("::")[-1]
         if kind not in ("Pad", "Pocket"):
             raise ValueError(f"{feature} e' {f.TypeId}: edit_feature supporta solo Pad e Pocket")
+        exprs = _expressions(f)
+        if length_mm is not None and "Length" in exprs:
+            raise PermissionError(
+                f"Length di {feature} e' guidata dall'espressione '{exprs['Length']}': "
+                "cambia il parametro con set_parameter, oppure scollegala con unlink_parameter")
         before = _obj_info(f)
         _apply_extrude(f, kind, length_mm, mode, symmetric, reversed)
         doc.recompute()
@@ -551,6 +605,7 @@ def undo(steps=1):
             break
         done.append(names[0])
         doc.undo()
+    doc.recompute()
     return {"ok": True, "undone": done}
 
 
@@ -624,3 +679,284 @@ def screenshot(view="isometric", target=None, width=800, height=600):
     finally:
         os.remove(path)
     return {"ok": True, "png_base64": data}
+
+
+# ---------------------------------------------------------------- parametri
+#
+# Foglio "Parametri": colonna A nome, B valore (con alias = nome), C descrizione.
+# Le quote si collegano con espressioni del tipo "Parametri.spessore".
+
+SHEET_NAME = "Parametri"
+PARAM_UNITS = ("mm", "deg", "")
+_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_CELL_RE = re.compile(r"^[A-Za-z]{1,3}[0-9]+$")
+_IDENT_RE = re.compile(r"(?<![\w.])([A-Za-z_]\w*)(?![\w(])")
+
+
+def _sheet(doc=None, create=False):
+    doc = doc or _doc()
+    sh = doc.getObject(SHEET_NAME)
+    if sh is None and create:
+        sh = doc.addObject("Spreadsheet::Sheet", SHEET_NAME)
+        sh.Label = SHEET_NAME
+        sh.set("A1", "Parametro")
+        sh.set("B1", "Valore")
+        sh.set("C1", "Descrizione")
+    return sh
+
+
+def _param_cell(sh, name):
+    try:
+        cell = sh.getCellFromAlias(name)
+    except Exception:
+        cell = None
+    return cell or None
+
+
+def _param_value(sh, cell):
+    v = sh.get(cell)
+    return _r(v.Value) if hasattr(v, "Value") else _r(v)
+
+
+def _param_unit(sh, cell):
+    m = re.match(r"^=?\s*[-+0-9.eE]+\s*(\S*)\s*$", sh.getContents(cell) or "")
+    return m.group(1) if m else ""
+
+
+def _users(doc, name):
+    """Oggetti e percorsi la cui espressione usa il parametro."""
+    pat = re.compile(r"(?:\b" + SHEET_NAME + r"|<<" + SHEET_NAME + r">>)\." + re.escape(name) + r"\b")
+    found = []
+    for o in doc.Objects:
+        for path, expr in _expressions(o).items():
+            if pat.search(expr):
+                found.append({"object": o.Name, "target": path, "expression": expr})
+    return found
+
+
+def _list_parameters(doc):
+    sh = _sheet(doc)
+    if sh is None:
+        return []
+    params = []
+    for cell in sh.getNonEmptyCells():
+        if not cell.startswith("B") or cell == "B1":
+            continue
+        alias = sh.getAlias(cell)
+        if not alias:
+            continue
+        row = cell[1:]
+        desc = sh.getContents("C" + row) or ""
+        params.append({"name": alias, "value": _param_value(sh, cell),
+                       "unit": _param_unit(sh, cell), "description": desc.lstrip("'") or None,
+                       "cell": cell, "used_by": _users(doc, alias)})
+    params.sort(key=lambda p: int(p["cell"][1:]))
+    return params
+
+
+def _free_row(sh):
+    used = {int(c[1:]) for c in sh.getNonEmptyCells() if c[:1] in "ABC" and c[1:].isdigit()}
+    row = 2
+    while row in used:
+        row += 1
+    return row
+
+
+def _check_param_name(name):
+    if not _NAME_RE.match(name or "") or _CELL_RE.match(name) or name == SHEET_NAME:
+        raise ValueError(f"nome parametro non valido: '{name}'. Usa lettere, cifre e _, "
+                         "iniziando con una lettera, e non un indirizzo di cella (es. A1)")
+
+
+def _content(value, unit):
+    if unit not in PARAM_UNITS:
+        raise ValueError(f"unita' '{unit}' non ammessa: usa 'mm', 'deg' o '' (numero puro)")
+    num = repr(float(value))
+    return f"={num} {unit}".rstrip()
+
+
+def _volumes(doc):
+    return {b.Name: round(b.Shape.Volume, 3) for b in doc.Objects
+            if b.TypeId == "PartDesign::Body" and not b.Shape.isNull() and b.Shape.Solids}
+
+
+def _recompute_report(doc):
+    doc.recompute()
+    errors = [{"name": o.Name, "label": o.Label, "status": o.getStatusString()}
+              for o in doc.Objects if not o.isValid()]
+    return errors, _volumes(doc)
+
+
+def _resolve_target(o, target):
+    """Percorso dell'espressione per una quota di sketch o una proprieta' di feature."""
+    if o.TypeId == "Sketcher::SketchObject":
+        idx = _constraint_index(o, target)
+        c = o.Constraints[idx]
+        if c.Type not in DATUM_TYPES:
+            raise ValueError(f"il vincolo {target} ({c.Type}) non ha un valore collegabile")
+        if not o.getDriving(idx):
+            raise ValueError(f"il vincolo {target} e' di riferimento (non guida la geometria)")
+        return _constraint_paths(o, idx)[0], f"quota {c.Name or idx}"
+    if target not in o.PropertiesList:
+        raise KeyError(f"{o.Name} non ha la proprieta' '{target}'")
+    return target, f"proprieta' {target}"
+
+
+def _qualify(expression, names):
+    """Antepone 'Parametri.' ai nomi di parametro scritti senza prefisso."""
+    return _IDENT_RE.sub(lambda m: f"{SHEET_NAME}.{m.group(1)}" if m.group(1) in names else m.group(1),
+                         str(expression))
+
+
+def get_parameters():
+    doc = _doc()
+    return {"ok": True, "sheet": SHEET_NAME if _sheet(doc) else None,
+            "parameters": _list_parameters(doc)}
+
+
+def set_parameter(name, value, unit="mm", description=None):
+    """Crea o aggiorna un parametro nel foglio Parametri e ricalcola."""
+    _check_param_name(name)
+    content = _content(value, unit)
+
+    def op(doc):
+        sh = _sheet(doc, create=True)
+        cell = _param_cell(sh, name)
+        created = cell is None
+        old = None
+        if created:
+            row = _free_row(sh)
+            cell = f"B{row}"
+            sh.set(f"A{row}", "'" + name)
+            sh.set(cell, content)
+            sh.setAlias(cell, name)
+        else:
+            old = {"value": _param_value(sh, cell), "unit": _param_unit(sh, cell)}
+            sh.set(cell, content)
+        if description is not None:
+            sh.set("C" + cell[1:], "'" + str(description))
+        errors, volumes = _recompute_report(doc)
+        return {"ok": not errors, "parameter": name, "created": created, "old": old,
+                "new": {"value": _param_value(sh, cell), "unit": _param_unit(sh, cell)},
+                "used_by": _users(doc, name), "errors": errors, "volumes_mm3": volumes}
+    return _transaction(f"parametro {name}", op)
+
+
+def link_to_parameter(object, target, expression):
+    """Collega una quota di sketch (nome/indice del vincolo) o una proprieta' di
+    feature (es. Length) a un'espressione sui parametri."""
+    def op(doc):
+        o = _obj(object)
+        path, what = _resolve_target(o, target)
+        names = {p["name"] for p in _list_parameters(doc)}
+        expr = _qualify(expression, names)
+        refs = re.findall(SHEET_NAME + r"\.(\w+)", expr)
+        missing = [r for r in refs if r not in names]
+        if missing:
+            raise KeyError(f"parametri inesistenti: {', '.join(missing)}. Creali con set_parameter")
+        o.setExpression(path, expr)
+        errors, volumes = _recompute_report(doc)
+        info = {"ok": not errors, "object": o.Name, "target": path, "linked": what,
+                "expression": expr, "errors": errors, "volumes_mm3": volumes}
+        if o.TypeId == "Sketcher::SketchObject":
+            info["status"] = _sketch_report(o)
+        else:
+            info["feature"] = _obj_info(o)
+        return info
+    return _transaction(f"collega {object}.{target}", op)
+
+
+def unlink_parameter(object, target):
+    """Rimuove il collegamento; la quota mantiene il valore corrente."""
+    def op(doc):
+        o = _obj(object)
+        path, what = _resolve_target(o, target)
+        if path not in _expressions(o):
+            raise ValueError(f"{object}: {what} non e' collegata a un parametro")
+        o.setExpression(path, None)
+        errors, volumes = _recompute_report(doc)
+        return {"ok": not errors, "object": o.Name, "unlinked": what,
+                "errors": errors, "volumes_mm3": volumes}
+    return _transaction(f"scollega {object}.{target}", op)
+
+
+def delete_parameter(name, force=False):
+    """Elimina un parametro. Se e' usato serve force=True, che prima scollega le quote."""
+    def op(doc):
+        sh = _sheet(doc)
+        cell = _param_cell(sh, name) if sh else None
+        if cell is None:
+            raise KeyError(f"parametro '{name}' non trovato")
+        users = _users(doc, name)
+        if users and not force:
+            raise PermissionError(
+                f"il parametro '{name}' e' usato da {len(users)} quote: "
+                + ", ".join(f"{u['object']}.{u['target']}" for u in users)
+                + ". Scollegale con unlink_parameter o ripeti con force=true")
+        for u in users:
+            doc.getObject(u["object"]).setExpression(u["target"], None)
+        row = cell[1:]
+        try:
+            sh.setAlias(cell, "")
+        except Exception:
+            pass  # clear() rimuove comunque anche l'alias
+        for col in "ABC":
+            sh.clear(col + row)
+        errors, volumes = _recompute_report(doc)
+        return {"ok": not errors, "deleted": name, "unlinked": users,
+                "errors": errors, "volumes_mm3": volumes}
+    return _transaction(f"elimina parametro {name}", op)
+
+
+def promote_to_parameters(sketch, names=None):
+    """Crea un parametro per ogni quota nominata dello sketch (valore attuale) e la collega.
+    Se esiste gia' un parametro con lo stesso nome: collega solo se il valore coincide."""
+    def op(doc):
+        s = _obj(sketch)
+        sh = _sheet(doc, create=True)
+        wanted = set(names) if names else None
+        exprs = _expressions(s)
+        done, skipped = [], []
+        for idx, c in enumerate(s.Constraints):
+            if not c.Name or c.Type not in DATUM_TYPES:
+                continue
+            if wanted is not None and c.Name not in wanted:
+                continue
+            if _constraint_expression(s, idx, exprs):
+                skipped.append({"name": c.Name, "reason": "gia' collegata"})
+                continue
+            if not s.getDriving(idx):
+                skipped.append({"name": c.Name, "reason": "quota di riferimento"})
+                continue
+            try:
+                _check_param_name(c.Name)
+            except ValueError as e:
+                skipped.append({"name": c.Name, "reason": str(e)})
+                continue
+            val = _constraint_value(c)
+            cell = _param_cell(sh, c.Name)
+            if cell is not None:
+                existing = _param_value(sh, cell)
+                if abs(existing - val["value"]) > 1e-6:
+                    skipped.append({"name": c.Name, "reason":
+                                    f"esiste gia' il parametro con valore {existing}, diverso da {val['value']}"})
+                    continue
+                action = "collegata a parametro esistente"
+            else:
+                row = _free_row(sh)
+                cell = f"B{row}"
+                sh.set(f"A{row}", "'" + c.Name)
+                sh.set(cell, _content(val["value"], val["unit"]))
+                sh.setAlias(cell, c.Name)
+                doc.recompute()
+                action = "parametro creato"
+            s.setExpression(_constraint_paths(s, idx)[0], f"{SHEET_NAME}.{c.Name}")
+            done.append({"name": c.Name, "value": val["value"], "unit": val["unit"], "action": action})
+        if wanted:
+            found = {d["name"] for d in done} | {k["name"] for k in skipped}
+            for n in sorted(wanted - found):
+                skipped.append({"name": n, "reason": "quota nominata non trovata nello sketch"})
+        errors, volumes = _recompute_report(doc)
+        return {"ok": not errors, "promoted": done, "skipped": skipped,
+                "errors": errors, "volumes_mm3": volumes, "status": _sketch_report(s)}
+    return _transaction(f"parametrizza {sketch}", op)

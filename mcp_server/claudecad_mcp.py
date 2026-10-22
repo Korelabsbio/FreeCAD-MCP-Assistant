@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -22,7 +22,10 @@ mcp = _Server(
         "su piani datum (create_datum_plane), mai su facce di solidi; 3) dopo ogni "
         "modifica di uno sketch leggi lo stato: non creare solidi finche' "
         "fully_constrained non e' true; 4) dai un nome a ogni vincolo dimensionale; "
-        "5) per cambiare una misura usa set_datum o edit_feature, non ricreare; "
+        "5) le quote principali vanno nel foglio Parametri: dopo aver vincolato uno "
+        "sketch usa promote_to_parameters, e collega le lunghezze delle feature con "
+        "link_to_parameter; per cambiare una misura collegata usa set_parameter, per "
+        "una non collegata set_datum o edit_feature, non ricreare; "
         "6) dopo ogni feature controlla l'esito e fai uno screenshot. "
         "Pocket asporta nel verso opposto alla normale dello sketch: se il materiale "
         "e' dall'altra parte usa reversed=true, oppure symmetric=true. "
@@ -225,6 +228,55 @@ def screenshot(view: str = "isometric", target: str | None = None,
     if not res.get("ok"):
         return _out(res)
     return Image(data=base64.b64decode(res["png_base64"]), format="png")
+
+
+# ------------------------------------------------------------ parametri
+
+@mcp.tool()
+def set_parameter(name: str, value: float, unit: str = "mm",
+                  description: str | None = None) -> str:
+    """Crea o aggiorna un parametro nel foglio Parametri e ricalcola il modello.
+    unit: "mm", "deg" o "" (numero puro). Restituisce valore precedente e nuovo,
+    quote che lo usano, errori e volumi aggiornati. E' il modo per cambiare una
+    quota collegata."""
+    return _out(_call("set_parameter", name, value, unit, description))
+
+
+@mcp.tool()
+def get_parameters() -> str:
+    """Elenco dei parametri: nome, valore, unita', descrizione e quote che li usano."""
+    return _out(_call("get_parameters"))
+
+
+@mcp.tool()
+def link_to_parameter(object: str, target: str, expression: str) -> str:
+    """Collega una quota a un parametro. object: sketch o feature. target: nome
+    (o indice) del vincolo dimensionale dello sketch, oppure proprieta' della
+    feature (es. "Length"). expression: nome di parametro ("spessore") o
+    espressione ("larghezza / 2", "spessore * 2 + 1 mm"); i nomi dei parametri
+    vengono prefissati con "Parametri." automaticamente."""
+    return _out(_call("link_to_parameter", object, target, expression))
+
+
+@mcp.tool()
+def unlink_parameter(object: str, target: str) -> str:
+    """Rimuove il collegamento di una quota a un parametro; la quota resta al valore attuale."""
+    return _out(_call("unlink_parameter", object, target))
+
+
+@mcp.tool()
+def delete_parameter(name: str, force: bool = False) -> str:
+    """Elimina un parametro. Se e' usato viene rifiutato, salvo force=true che prima
+    scollega le quote (che mantengono il valore). Chiedi conferma all'utente prima di force."""
+    return _out(_call("delete_parameter", name, force))
+
+
+@mcp.tool()
+def promote_to_parameters(sketch: str, names: list[str] | None = None) -> str:
+    """Per ogni quota nominata dello sketch (o solo quelle in names) crea un parametro
+    con lo stesso nome e il valore attuale, e la collega. Se un parametro con quel
+    nome esiste gia' con valore diverso, la quota viene saltata e segnalata."""
+    return _out(_call("promote_to_parameters", sketch, names))
 
 
 def main():

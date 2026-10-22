@@ -177,8 +177,120 @@ def run():
         check("screenshot senza GUI da' errore", True, type(e).__name__)
 
 
+def run_params():
+    print("\n--- Parametri (fase 2)")
+    o.new_document("P")
+    body = o.create_body("Piastra")["body"]
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    o.add_geometry(sk, RECT)
+    o.add_constraints(sk, RECT_C)
+    pad = o.pad(sk, 5, False, False, "Base")["feature"]["name"]
+
+    # promote: crea larghezza e altezza e le collega
+    pr = o.promote_to_parameters(sk, None)
+    names = sorted(p["name"] for p in pr["promoted"])
+    check("promote_to_parameters crea larghezza e altezza", names == ["altezza", "larghezza"], pr)
+    check("sketch ancora vincolato dopo promote", pr["status"]["fully_constrained"], pr["status"])
+    gp = {p["name"]: p for p in o.get_parameters()["parameters"]}
+    check("get_parameters: valori e unita'",
+          gp["larghezza"]["value"] == 40.0 and gp["larghezza"]["unit"] == "mm", gp)
+    check("get_parameters: used_by della larghezza",
+          any(u["object"] == sk for u in gp["larghezza"]["used_by"]), gp["larghezza"])
+
+    # parametro per la feature
+    sp = o.set_parameter("spessore", 5, "mm", "spessore piastra")
+    check("set_parameter crea spessore", sp["created"], sp)
+    lk = o.link_to_parameter(pad, "Length", "spessore")
+    check("link Pad.Length -> spessore", lk["expression"] == "Parametri.spessore" and lk["ok"], lk)
+
+    sp = o.set_parameter("larghezza", 60, "mm", None)
+    check("set_parameter larghezza 40 -> 60", sp["old"]["value"] == 40.0 and sp["new"]["value"] == 60.0, sp)
+    check("volume 60x25x5", near(volume(pad), 7500.0), volume(pad))
+
+    # foro collegato con espressione
+    dp = o.create_datum_plane(body, "XY_Plane", 2.5, 0, 0, "Piano_medio")["plane"]
+    hs = o.create_sketch(body, dp, 0, "Foro")["sketch"]
+    o.add_geometry(hs, [{"type": "circle", "center": [30, 12.5], "r": 3}])
+    o.add_constraints(hs, [
+        {"type": "Radius", "args": [0], "value": 3, "name": "r_foro"},
+        {"type": "DistanceX", "args": [-1, 1, 0, 3], "value": 30, "name": "x_foro"},
+        {"type": "DistanceY", "args": [-1, 1, 0, 3], "value": 12.5, "name": "y_foro"}])
+    pk = o.pocket(hs, None, "through_all", True, False, "Foro")["feature"]["name"]
+    o.set_parameter("r_foro", 3, "mm", "raggio foro")
+    o.link_to_parameter(hs, "r_foro", "r_foro")
+    lk = o.link_to_parameter(hs, "x_foro", "larghezza / 2")
+    check("link con espressione larghezza / 2", lk["expression"] == "Parametri.larghezza / 2", lk)
+    lk = o.link_to_parameter(hs, "y_foro", "altezza / 2")
+    check("foro vincolato dopo i collegamenti", lk["status"]["fully_constrained"], lk["status"])
+    check("volume con foro r=3", near(volume(pk), 7500 - PI * 9 * 5), volume(pk))
+
+    o.set_parameter("larghezza", 80, "mm", None)
+    cx = o.sketch_status(hs)["geometry"][0]["center"][0]
+    check("foro segue larghezza / 2 (x = 40)", near(cx, 40.0), cx)
+    check("volume con larghezza 80", near(volume(pk), 80 * 25 * 5 - PI * 9 * 5), volume(pk))
+    o.set_parameter("spessore", 8, "mm", None)
+    check("foro passante con spessore 8", near(volume(pk), 80 * 25 * 8 - PI * 9 * 8), volume(pk))
+
+    # protezioni
+    expect_error("set_datum su quota collegata", lambda: o.set_datum(sk, "larghezza", 50), "PermissionError")
+    expect_error("edit_feature su Length collegata", lambda: o.edit_feature(pad, 7), "PermissionError")
+    expect_error("delete_parameter usato", lambda: o.delete_parameter("spessore", False), "PermissionError")
+    expect_error("link a parametro inesistente",
+                 lambda: o.link_to_parameter(pad, "Length", "Parametri.non_esiste"), "KeyError")
+    expect_error("nome parametro A1", lambda: o.set_parameter("A1", 3), "ValueError")
+    expect_error("unita' non ammessa", lambda: o.set_parameter("x", 3, "cm"), "ValueError")
+    pr = o.promote_to_parameters(sk, None)
+    check("promote ripetuto: nulla da fare", not pr["promoted"] and len(pr["skipped"]) == 2, pr)
+
+    # undo
+    o.set_parameter("altezza", 30, "mm", None)
+    check("volume con altezza 30", near(volume(pk), 80 * 30 * 8 - PI * 9 * 8), volume(pk))
+    o.undo(1)
+    gp = {p["name"]: p for p in o.get_parameters()["parameters"]}
+    check("undo set_parameter: altezza torna 25", gp["altezza"]["value"] == 25.0, gp["altezza"])
+    check("undo set_parameter: volume ripristinato", near(volume(pk), 80 * 25 * 8 - PI * 9 * 8), volume(pk))
+
+    # unlink e delete
+    ul = o.unlink_parameter(pad, "Length")
+    check("unlink Pad.Length", ul["ok"] and near(volume(pk), 80 * 25 * 8 - PI * 9 * 8), ul)
+    e = o.edit_feature(pad, 6, None, None, None)
+    check("edit_feature dopo unlink", e["after"]["params"]["length_mm"] == 6.0, e)
+    dl = o.delete_parameter("spessore", False)
+    check("delete_parameter non usato", dl["ok"] and not dl["unlinked"], dl)
+    dl = o.delete_parameter("r_foro", True)
+    check("delete_parameter force scollega", len(dl["unlinked"]) == 1, dl)
+    r = o.sketch_status(hs)
+    check("raggio resta 3 dopo force", any(c.get("name") == "r_foro" and c["value"] == 3.0
+                                           and "expression" not in c for c in r["constraints"]), r)
+    o.set_parameter("nuovo", 1, "", None)
+    gp = o.get_parameters()["parameters"]
+    # righe: 2 larghezza, 3 altezza, 4 spessore (eliminato), 5 r_foro (eliminato)
+    check("nuovo parametro riusa la prima riga libera",
+          any(p["name"] == "nuovo" and p["cell"] == "B4" for p in gp), gp)
+
+    # get_state
+    gs = o.get_state()
+    feats = {f["name"]: f for f in gs["bodies"][0]["features"]}
+    check("get_state: parametri presenti", {p["name"] for p in gs["parameters"]} >= {"larghezza", "altezza"},
+          gs["parameters"])
+    check("get_state: quota con espressione",
+          feats[sk]["dimensions"]["larghezza"].get("expression") == "Parametri.larghezza", feats[sk])
+
+    # persistenza: salva, chiudi, riapri
+    path = o.save_document("prove/parametri.FCStd", False)["path"]
+    App.closeDocument(App.ActiveDocument.Name)
+    doc = App.openDocument(path)
+    App.setActiveDocument(doc.Name)
+    gp = {p["name"]: p for p in o.get_parameters()["parameters"]}
+    check("dopo riapertura: parametri presenti", gp.get("larghezza", {}).get("value") == 80.0, gp)
+    o.set_parameter("larghezza", 90, "mm", None)
+    cx = o.sketch_status(hs)["geometry"][0]["center"][0]
+    check("dopo riapertura: collegamenti attivi", near(cx, 45.0), cx)
+
+
 try:
     run()
+    run_params()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

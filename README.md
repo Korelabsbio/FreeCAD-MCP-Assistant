@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.2.0** (fase 1). Verificata su FreeCAD 1.1.3.
+Versione **0.3.0** (fase 2: parametri). Fase 1 verificata su FreeCAD 1.1.3.
 
 ## Contenuto
 
@@ -18,7 +18,7 @@ Versione **0.2.0** (fase 1). Verificata su FreeCAD 1.1.3.
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (20)
+## Strumenti (26)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -27,10 +27,25 @@ Versione **0.2.0** (fase 1). Verificata su FreeCAD 1.1.3.
 | Sketch | `create_sketch`, `add_geometry`, `add_constraints`, `set_datum`, `delete_constraints`, `delete_geometry` |
 | Feature | `pad`, `pocket` (anche `through_all`), `edit_feature` |
 | File | `save_document`, `export` (STEP, STL) |
+| Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters` |
 | Altro | `undo`, `screenshot` |
 
 Ogni operazione che modifica il documento è una transazione: un solo
 *Undo* la annulla per intero.
+
+## Parametri (foglio `Parametri`)
+
+Ogni documento può avere un foglio di calcolo `Parametri` (colonna A nome,
+B valore con alias, C descrizione). Le quote degli sketch e le proprietà delle
+feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
+`Parametri.spessore` o `Parametri.larghezza / 2`.
+
+- `promote_to_parameters(sketch)`: crea un parametro per ogni quota nominata e la collega.
+- `set_parameter`: crea o modifica un parametro e ricalcola il modello.
+- `set_datum` ed `edit_feature` rifiutano di modificare una quota collegata:
+  si cambia il parametro, oppure si scollega con `unlink_parameter`.
+- `delete_parameter` rifiuta di eliminare un parametro usato, salvo `force=true`.
+- Il foglio è uno Spreadsheet normale: si può modificare anche a mano in FreeCAD.
 
 ## Regole di scrittura su disco
 
@@ -45,14 +60,14 @@ Ogni operazione che modifica il documento è una transazione: un solo
   App.ParamGet("User parameter:BaseApp/Preferences/Mod/ClaudeCAD").SetString("WorkspaceRoot", r"D:\altro\percorso")
   ```
 
-## Aggiornamento da 0.1.0
+## Aggiornamento
 
 1. Chiudi FreeCAD e l'app Claude (*Quit* dall'icona nell'area di notifica).
 2. Estrai lo zip sopra `C:\dev\claude-cad`, sovrascrivendo. La junction in
    `...\FreeCAD\v1-1\Mod\ClaudeCAD` punta già lì: non va rifatta.
 3. Nessuna nuova dipendenza: il venv del server MCP resta valido.
 4. Riapri FreeCAD, poi l'app Claude. In chat: *"usa lo strumento version di claudecad"*
-   deve riportare `addon: 0.2.0`.
+   deve riportare la versione dell'addon (0.3.0).
 
 ## Test automatici (senza GUI)
 
@@ -62,7 +77,7 @@ Ogni operazione che modifica il documento è una transazione: un solo
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`N/N test superati`.
+`69/69 test superati` (35 fase 1, 34 fase 2).
 
 ## Installazione da zero
 
@@ -81,6 +96,26 @@ Vedi la cronologia: addon con junction nella cartella `Mod`
 
 ## Prossimi passi
 
-- Fase 2: Spreadsheet dei parametri e `link_to_parameter`.
 - Fase 3: pannello ad albero del piano.
 - Fase 4: revolve, fillet, chamfer, pattern, `PartDesign::Hole`.
+
+## Regole di lavoro consigliate (Progetto / CLAUDE.md)
+
+```
+Modelli FreeCAD tramite gli strumenti claudecad.
+- Prima di qualunque modifica al modello, esponi un piano numerato
+  (body, sketch, piano di appoggio, geometria, vincoli, feature, parametri)
+  e ASPETTA la mia conferma esplicita. get_state, sketch_status e
+  get_parameters sono ammessi senza conferma.
+- Sketch solo sui piani di origine del Body o su piani datum, mai su
+  facce di solidi.
+- Ogni vincolo dimensionale ha un nome.
+- Non creare solidi finché sketch_status non riporta fully_constrained: true.
+- Le quote principali vanno nel foglio Parametri: dopo aver vincolato uno
+  sketch usa promote_to_parameters e collega le lunghezze delle feature con
+  link_to_parameter. Per cambiare una misura usa set_parameter.
+- Dopo ogni feature controlla "ok" e il volume, poi fai uno screenshot.
+- In caso di errore fermati, riporta l'errore e proponi la correzione.
+- Rispondi in italiano, in modo conciso.
+```
+
