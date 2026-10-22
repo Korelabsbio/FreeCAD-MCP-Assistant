@@ -62,12 +62,26 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
 
 ## Aggiornamento
 
+Il progetto è sotto git: **non estrarre zip sopra questa cartella**, perché
+sovrascriverebbero la cartella `.git` e la cronologia locale.
+Gli aggiornamenti arrivano come file `claude-cad.bundle`:
+
 1. Chiudi FreeCAD e l'app Claude (*Quit* dall'icona nell'area di notifica).
-2. Estrai lo zip sopra `C:\dev\claude-cad`, sovrascrivendo. La junction in
-   `...\FreeCAD\v1-1\Mod\ClaudeCAD` punta già lì: non va rifatta.
-3. Nessuna nuova dipendenza: il venv del server MCP resta valido.
+2. Applica il bundle (il working tree deve essere pulito):
+   ```powershell
+   cd C:\dev\claude-cad
+   git status
+   git pull "$env:USERPROFILE\Downloads\claude-cad.bundle" main
+   git log --oneline -3
+   ```
+3. Esegui i test automatici (sezione seguente).
 4. Riapri FreeCAD, poi l'app Claude. In chat: *"usa lo strumento version di claudecad"*
-   deve riportare la versione dell'addon (0.3.0).
+   deve riportare la versione attesa.
+5. Se usi GitHub: `git push`.
+
+La junction in `...\FreeCAD\v1-1\Mod\ClaudeCAD` punta a questa cartella:
+FreeCAD vede subito i file aggiornati. Il venv del server MCP va reinstallato
+solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 ## Test automatici (senza GUI)
 
