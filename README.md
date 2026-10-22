@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.5.0** (fase 3: piano). Fasi 1, 2 e 4 verificate su FreeCAD 1.1.3.
+Versione **0.5.1** (fase 3: piano). Fasi 1, 2 e 4 verificate su FreeCAD 1.1.3.
 
 ## Contenuto
 
@@ -75,9 +75,11 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
 - Clic su un passo: seleziona gli oggetti nella vista 3D.
 - Menu contestuale **Annulla dal passo N in poi…** (con conferma): annulla le
   operazioni dall'avvio di quel passo. Le operazioni di Claude sono numerate
-  nella cronologia (`Claude#N: ...`): l'annullamento è esatto, rileva le
-  modifiche manuali (chiede una seconda conferma) e rifiuta se la cronologia
-  non basta (limite di undo di FreeCAD, documento riaperto).
+  nella cronologia con un codice di sessione (`Claude#<sessione>-N: ...`) e ogni
+  passo registra la sua prima operazione: l'annullamento arriva esattamente fin
+  lì, rileva le modifiche manuali (chiede una seconda conferma) e rifiuta se
+  quella operazione non è più nella cronologia (documento riaperto, sessione
+  precedente di FreeCAD, limite di undo).
 - Un passo si può annullare solo se è stato messo `in_progress` prima di eseguirlo.
 
 ## Controllo di versione
@@ -130,7 +132,7 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`113/113 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 13 fase 3).
+`115/115 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 15 fase 3).
 Il pannello grafico non è coperto: va provato a mano.
 
 ## Installazione da zero

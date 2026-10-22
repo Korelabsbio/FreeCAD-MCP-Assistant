@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 
 EXPORTED = [
     "version",
@@ -95,30 +95,38 @@ def _obj(name):
     return o
 
 
-_SEQ_RE = re.compile(r"^Claude#(\d+): ")
-_seq = {}  # documento -> prossimo numero di transazione (la cronologia di undo non si salva)
+# Numerazione delle transazioni di Claude: unica nell'intera sessione di FreeCAD e
+# marcata con un identificativo di sessione. La cronologia di undo non si salva nel
+# file, mentre i segni di inizio dei passi si': il codice di sessione impedisce di
+# confondere numeri di sessioni diverse dopo una riapertura.
+import uuid  # noqa: E402
+
+SESSION = uuid.uuid4().hex[:8]
+_SEQ_RE = re.compile(r"^Claude#([0-9a-f]+)-(\d+): ")
+_next_seq = [1]
 
 
 def _seq_of(name):
+    """Numero della transazione se e' di Claude in questa sessione, altrimenti None."""
     m = _SEQ_RE.match(name or "")
-    return int(m.group(1)) if m else None
+    if not m or m.group(1) != SESSION:
+        return None
+    return int(m.group(2))
 
 
-def _peek_seq(doc):
-    if doc.Name not in _seq:
-        found = [s for s in (_seq_of(n) for n in doc.UndoNames) if s is not None]
-        _seq[doc.Name] = max(found, default=0) + 1
-    return _seq[doc.Name]
+def _peek_seq(doc=None):
+    return _next_seq[0]
 
 
 def _transaction(label, fn):
     doc = _doc()
-    seq = _peek_seq(doc)
-    _seq[doc.Name] = seq + 1
-    doc.openTransaction(f"Claude#{seq}: {label}")
+    seq = _next_seq[0]
+    _next_seq[0] = seq + 1
+    doc.openTransaction(f"Claude#{SESSION}-{seq}: {label}")
     try:
         result = fn(doc)
         doc.commitTransaction()
+        _note_first_seq(doc, seq)
         return result
     except Exception:
         doc.abortTransaction()
@@ -1360,9 +1368,10 @@ def mirror(features, plane, label=None):
 # ---------------------------------------------------------------- piano (fase 3)
 #
 # Il piano sta nei metadati del documento (doc.Meta["ClaudeCAD.plan"], JSON) e si
-# salva con il file .FCStd. Ogni passo registra, quando parte, il numero della
-# prossima transazione di Claude (seq_mark): "annulla da questo passo" annulla
-# tutte le transazioni con numero >= seq_mark.
+# salva con il file .FCStd. Quando un passo e' in corso, la prima transazione di
+# Claude eseguita viene registrata nel passo (session + first_seq). "Annulla da
+# questo passo" annulla tutto fino a quella transazione compresa, che deve essere
+# ancora presente nella cronologia di undo di questa sessione.
 
 import json  # noqa: E402
 
@@ -1441,7 +1450,7 @@ def update_plan(title, steps):
         if prev and prev["status"] in _LOCKED and prev["title"] != stitle:
             raise PermissionError(f"il passo {sid} e' {prev['status']}: il titolo non si puo' cambiare")
         step = dict(prev) if prev else {"id": sid, "status": "planned", "objects": [],
-                                        "note": None, "seq_mark": None}
+                                        "note": None, "session": None, "first_seq": None}
         step.update(title=stitle, parent=parent)
         new_steps.append(step)
     for sid, prev in old_by_id.items():
@@ -1469,10 +1478,10 @@ def set_step_status(id, status, objects=None, note=None):
     if plan is None:
         raise ValueError("nessun piano nel documento: usa update_plan")
     s = _step(plan, id)
-    if status == "in_progress" and s.get("seq_mark") is None:
-        s["seq_mark"] = _peek_seq(doc)
+    if status == "in_progress" and s.get("session") != SESSION:
+        s["session"], s["first_seq"] = SESSION, None
     if status == "planned":
-        s["seq_mark"] = None
+        s["session"], s["first_seq"] = None, None
     s["status"] = status
     warnings = []
     if objects is not None:
@@ -1482,7 +1491,7 @@ def set_step_status(id, status, objects=None, note=None):
         s["objects"] = [n for n in objects if doc.getObject(n) is not None]
     if note is not None:
         s["note"] = str(note) or None
-    if status in ("done", "error") and s.get("seq_mark") is None:
+    if status in ("done", "error") and s.get("session") != SESSION:
         warnings.append("passo senza inizio registrato (manca in_progress): "
                         "rollback_to_step non potra' annullarlo")
     plan = _save_plan(doc, plan)
@@ -1491,6 +1500,23 @@ def set_step_status(id, status, objects=None, note=None):
     if warnings:
         res["warnings"] = warnings
     return res
+
+
+def _note_first_seq(doc, seq):
+    """Dopo ogni transazione: registra seq come prima operazione dei passi in corso."""
+    try:
+        plan = _load_plan(doc)
+    except Exception:
+        return
+    if not plan:
+        return
+    changed = False
+    for st in plan["steps"]:
+        if st["status"] == "in_progress" and st.get("session") == SESSION and st.get("first_seq") is None:
+            st["first_seq"] = seq
+            changed = True
+    if changed:
+        _save_plan(doc, plan)
 
 
 def rollback_to_step(id, force=False):
@@ -1502,29 +1528,33 @@ def rollback_to_step(id, force=False):
     if plan is None:
         raise ValueError("nessun piano nel documento")
     target = _step(plan, id)
-    mark = target.get("seq_mark")
-    if mark is None:
+    if target.get("session") is None:
         raise ValueError(f"il passo {id} non ha un inizio registrato (mai messo in_progress): "
                          "non so fin dove annullare")
+    order = [st["id"] for st in plan["steps"]]
+    following = plan["steps"][order.index(target["id"]):]
+    if any(st.get("session") not in (None, SESSION) for st in following):
+        raise RuntimeError("il passo e' stato eseguito in una sessione precedente di FreeCAD: "
+                           "la sua cronologia di undo non esiste piu'. Impossibile annullare in modo sicuro")
+    firsts = [st["first_seq"] for st in following
+              if st.get("session") == SESSION and st.get("first_seq") is not None]
     names = list(doc.UndoNames)  # [0] = piu' recente
-    count, manual, boundary, earliest = 0, [], False, None
-    for n in names:
-        s = _seq_of(n)
-        if s is not None and s < mark:
-            boundary = True
-            break
-        count += 1
-        if s is None:
-            manual.append(n)
-        else:
-            earliest = s if earliest is None else min(earliest, s)
-    if not boundary and earliest != mark and count > 0:
-        raise RuntimeError("la cronologia di undo di FreeCAD non arriva fino all'inizio del passo "
-                           f"{id} (limite di passi di undo, oppure documento riaperto): "
-                           "impossibile annullare in modo sicuro")
-    if not boundary and count == 0 and _peek_seq(doc) > mark:
-        raise RuntimeError("cronologia di undo non disponibile (documento riaperto?): "
-                           "impossibile annullare in modo sicuro")
+    count, manual = 0, []
+    if firsts:
+        anchor = min(firsts)
+        found = False
+        for n in names:
+            count += 1
+            sq = _seq_of(n)
+            if sq is None:
+                manual.append(n)
+            if sq == anchor:
+                found = True
+                break
+        if not found:
+            raise RuntimeError(f"la prima operazione del passo {id} non e' piu' nella cronologia di undo "
+                               "(documento riaperto, limite di passi di undo o operazione gia' annullata): "
+                               "impossibile annullare in modo sicuro")
     if manual and not force:
         raise PermissionError(f"tra le operazioni da annullare ci sono {len(manual)} modifiche manuali: "
                               + "; ".join(manual) + ". Ripeti con force=true per annullarle comunque")
@@ -1533,14 +1563,13 @@ def rollback_to_step(id, force=False):
         undone.append(doc.UndoNames[0])
         doc.undo()
     doc.recompute()
-    order = [s["id"] for s in plan["steps"]]
-    start = order.index(target["id"])
+    plan = _load_plan(doc)  # ricaricato: l'undo non tocca i metadati, ma per sicurezza
     reset = []
-    for s in plan["steps"][start:]:
-        if s["status"] != "planned" or s.get("objects"):
-            reset.append(s["id"])
-        s.update(status="planned", objects=[], seq_mark=None,
-                 note="annullato" if s["id"] in reset else s.get("note"))
+    for st in plan["steps"][order.index(target["id"]):]:
+        if st["status"] != "planned" or st.get("objects"):
+            reset.append(st["id"])
+        st.update(status="planned", objects=[], session=None, first_seq=None,
+                  note="annullato" if st["id"] in reset else st.get("note"))
     plan = _save_plan(doc, plan)
     res = _plan_view(doc, plan)
     res.update(undone=undone, reset_steps=reset, volumes_mm3=_volumes(doc))

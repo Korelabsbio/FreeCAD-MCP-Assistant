@@ -506,6 +506,19 @@ def run_plan():
     check("dopo riapertura: piano presente",
           gp and gp["title"] == "blocco forato" and gp["steps"][0]["status"] == "done", gp)
     expect_error("dopo riapertura: rollback senza cronologia", lambda: o.rollback_to_step("1"), "RuntimeError")
+    # nuove operazioni dopo la riapertura: il passo vecchio resta non annullabile,
+    # quello nuovo si annulla senza toccare il resto
+    steps = [{"id": s["id"], "title": s["title"]} for s in gp["steps"]] + [{"id": "4", "title": "Piano extra"}]
+    o.update_plan(gp["title"], steps)
+    o.set_step_status("4", "in_progress")
+    body = [x for x in App.ActiveDocument.Objects if x.TypeId == "PartDesign::Body"][0].Name
+    extra = o.create_datum_plane(body, "XY_Plane", 20, 0, 0, "Extra")["plane"]
+    o.set_step_status("4", "done", [extra])
+    expect_error("dopo riapertura e nuove operazioni: passo vecchio rifiutato",
+                 lambda: o.rollback_to_step("1"), "RuntimeError")
+    rb = o.rollback_to_step("4", False)
+    check("dopo riapertura: passo nuovo annullato da solo",
+          App.ActiveDocument.getObject(extra) is None and len(rb["undone"]) == 1, rb["undone"])
 
 
 try:
