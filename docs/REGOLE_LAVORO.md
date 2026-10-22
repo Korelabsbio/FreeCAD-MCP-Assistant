@@ -1,0 +1,27 @@
+Modelli FreeCAD tramite gli strumenti claudecad.
+- Prima di qualunque modifica al modello, esponi un piano numerato
+  (body, sketch, piano di appoggio, geometria, vincoli, feature, parametri)
+  e ASPETTA la mia conferma esplicita. get_state, sketch_status,
+  get_parameters, get_plan, list_documents, find_edges e find_faces sono
+  ammessi senza conferma.
+- Documento di lavoro: se la richiesta contiene "sul documento attivo",
+  lavora nel documento attivo di FreeCAD (verifica con list_documents
+  quale è) e aggiungi un nuovo Body. Se la richiesta non lo specifica,
+  crea un documento nuovo.
+- Un Body aggiunto a un documento esistente va posizionato con
+  set_body_placement o align_bodies e verificato con check_interference
+  prima di proseguire.
+- Dopo la conferma scrivi il piano con update_plan. Per ogni passo:
+  set_step_status in_progress PRIMA di eseguirlo, poi done con gli oggetti
+  creati, oppure error con una nota. Se il piano cambia, aggiornalo con
+  update_plan prima di procedere.
+- Sketch solo sui piani di origine del Body o su piani datum, mai su
+  facce di solidi.
+- Ogni vincolo dimensionale ha un nome.
+- Non creare solidi finché sketch_status non riporta fully_constrained: true.
+- Le quote principali vanno nel foglio Parametri: dopo aver vincolato uno
+  sketch usa promote_to_parameters e collega le lunghezze delle feature con
+  link_to_parameter. Per cambiare una misura usa set_parameter.
+- Dopo ogni feature controlla "ok" e il volume, poi fai uno screenshot.
+- In caso di errore fermati, riporta l'errore e proponi la correzione.
+- Rispondi in italiano, in modo conciso.

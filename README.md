@@ -176,13 +176,36 @@ dell'installazione. Il test usa una cartella temporanea e alla fine stampa
 `143/143 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi).
 Il pannello grafico non è coperto: va provato a mano.
 
-## Installazione da zero
+## Installazione e aggiornamento con lo script
 
-Vedi la cronologia: addon con junction nella cartella `Mod`
-(`App.getUserAppDataDir()` + `Mod`), venv in `mcp_server` con
-`pip install -e .`, registrazione in `claude_desktop_config.json`
-(app desktop) o con `claude mcp add -s user claudecad -- <python> <script>`
-(Claude Code).
+`install.ps1` esegue tutti i passi (si può rilanciare: cambia solo ciò che serve):
+controlli (FreeCAD 1.1, Python 3.10+), chiusura dei server `claudecad` rimasti,
+junction dell'addon nella cartella `Mod`, venv del server MCP, cartella di lavoro
+con `CLAUDE.md`, registrazione nell'app Claude e in Claude Code, test automatici.
+
+```powershell
+# prima volta: prova senza modifiche
+powershell -ExecutionPolicy Bypass -File C:\dev\claude-cad\install.ps1 -DryRun
+# installazione / aggiornamento (app Claude chiusa con Quit)
+powershell -ExecutionPolicy Bypass -File C:\dev\claude-cad\install.ps1
+```
+
+| Opzione | Effetto |
+|---|---|
+| `-DryRun` | mostra le azioni senza eseguirle |
+| `-Uninstall` | rimuove junction e registrazioni (non tocca modelli, cartella di lavoro, venv) |
+| `-Force` | se al posto della junction c'è una cartella vera, la rinomina in `.bak-…` |
+| `-Workspace <cartella>` | cartella di lavoro (default `C:\dev\cad-progetti`) |
+| `-FreeCADCmd <percorso>` | se FreeCAD non è nella posizione standard |
+| `-SkipTests`, `-SkipDesktop`, `-SkipClaudeCode` | saltano i passi corrispondenti |
+
+Il file `claude_desktop_config.json` viene modificato da `tools/claude_config.py`
+(Python): conserva tutte le preferenze dell'app e salva un backup `.bak-…`.
+Le regole di lavoro di riferimento sono in `docs/REGOLE_LAVORO.md`; lo script le
+copia in `REGOLE_CLAUDECAD.md` nella cartella di lavoro e crea `CLAUDE.md` solo
+se non esiste (un `CLAUDE.md` personalizzato non viene sovrascritto).
+
+Con lo script, l'aggiornamento diventa: `git pull` del bundle, poi `install.ps1`.
 
 ## Note FreeCAD 1.1
 
@@ -201,32 +224,5 @@ Vedi la cronologia: addon con junction nella cartella `Mod`
 
 ## Regole di lavoro consigliate (Progetto / CLAUDE.md)
 
-```
-Modelli FreeCAD tramite gli strumenti claudecad.
-- Prima di qualunque modifica al modello, esponi un piano numerato
-  (body, sketch, piano di appoggio, geometria, vincoli, feature, parametri)
-  e ASPETTA la mia conferma esplicita. get_state, sketch_status,
-  get_parameters e get_plan sono ammessi senza conferma.
-- Documento di lavoro: se la richiesta contiene "sul documento attivo",
-  lavora nel documento attivo di FreeCAD (verifica con list_documents
-  quale è) e aggiungi un nuovo Body. Se la richiesta non lo specifica,
-  crea un documento nuovo.
-- Un Body aggiunto a un documento esistente va posizionato con
-  set_body_placement o align_bodies e verificato con check_interference
-  prima di proseguire.
-- Dopo la conferma scrivi il piano con update_plan. Per ogni passo:
-  set_step_status in_progress PRIMA di eseguirlo, poi done con gli oggetti
-  creati, oppure error con una nota. Se il piano cambia, aggiornalo con
-  update_plan prima di procedere.
-- Sketch solo sui piani di origine del Body o su piani datum, mai su
-  facce di solidi.
-- Ogni vincolo dimensionale ha un nome.
-- Non creare solidi finché sketch_status non riporta fully_constrained: true.
-- Le quote principali vanno nel foglio Parametri: dopo aver vincolato uno
-  sketch usa promote_to_parameters e collega le lunghezze delle feature con
-  link_to_parameter. Per cambiare una misura usa set_parameter.
-- Dopo ogni feature controlla "ok" e il volume, poi fai uno screenshot.
-- In caso di errore fermati, riporta l'errore e proponi la correzione.
-- Rispondi in italiano, in modo conciso.
-```
-
+Testo di riferimento: [`docs/REGOLE_LAVORO.md`](docs/REGOLE_LAVORO.md). Va copiato
+anche nelle istruzioni del Progetto «FreeCAD» dell'app Claude.

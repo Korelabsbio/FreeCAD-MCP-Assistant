@@ -1,0 +1,281 @@
+<#
+.SYNOPSIS
+    Installa, aggiorna o disinstalla ClaudeCAD su Windows.
+
+.DESCRIPTION
+    Esegue in ordine, cambiando solo cio' che serve (si puo' rilanciare):
+      1. controlli: cartella del progetto, FreeCAD 1.1, Python 3.10+
+      2. chiusura dei server MCP 'claudecad' rimasti attivi
+      3. junction dell'addon nella cartella Mod di FreeCAD
+      4. ambiente Python del server MCP (venv + pip install -e)
+      5. cartella di lavoro e regole di lavoro (CLAUDE.md)
+      6. registrazione del server nell'app Claude (claude_desktop_config.json)
+      7. registrazione del server in Claude Code (claude mcp add -s user)
+      8. test automatici con FreeCADCmd
+
+.PARAMETER DryRun
+    Mostra cosa farebbe, senza modificare nulla.
+.PARAMETER Uninstall
+    Rimuove junction e registrazioni; non tocca modelli, cartella di lavoro e venv.
+.PARAMETER Force
+    Se al posto della junction c'e' una cartella vera, la rinomina in .bak invece di fermarsi.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File C:\dev\claude-cad\install.ps1 -DryRun
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File C:\dev\claude-cad\install.ps1
+#>
+[CmdletBinding()]
+param(
+    [string]$Workspace = "C:\dev\cad-progetti",
+    [string]$FreeCADCmd = "",
+    [switch]$DryRun,
+    [switch]$Uninstall,
+    [switch]$Force,
+    [switch]$SkipTests,
+    [switch]$SkipDesktop,
+    [switch]$SkipClaudeCode
+)
+
+# "Continue": in Windows PowerShell 5.1 con "Stop" i messaggi dei programmi esterni
+# sull'output di errore diventano errori fatali. I fallimenti si controllano con
+# $LASTEXITCODE e con -ErrorAction Stop sui cmdlet critici.
+$ErrorActionPreference = "Continue"
+$Repo = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Addon = Join-Path $Repo "addon\ClaudeCAD"
+$McpDir = Join-Path $Repo "mcp_server"
+$VenvPy = Join-Path $McpDir ".venv\Scripts\python.exe"
+$Server = Join-Path $McpDir "claudecad_mcp.py"
+$ConfigTool = Join-Path $Repo "tools\claude_config.py"
+$Rules = Join-Path $Repo "docs\REGOLE_LAVORO.md"
+$script:Warnings = New-Object System.Collections.Generic.List[string]
+
+function Step([string]$t) { Write-Host ""; Write-Host "== $t" -ForegroundColor Cyan }
+function Ok([string]$t) { Write-Host "   OK  $t" -ForegroundColor Green }
+function Info([string]$t) { Write-Host "   ..  $t" }
+function Warn([string]$t) { Write-Host "   !!  $t" -ForegroundColor Yellow; $script:Warnings.Add($t) }
+function Fail([string]$t) { Write-Host "   XX  $t" -ForegroundColor Red; exit 1 }
+function Act([string]$desc, [scriptblock]$action) {
+    if ($DryRun) { Info "[prova] $desc" } else { Info $desc; & $action }
+}
+function Same-Path([string]$a, [string]$b) {
+    return ([IO.Path]::GetFullPath($a).TrimEnd('\') -ieq [IO.Path]::GetFullPath($b).TrimEnd('\'))
+}
+
+Write-Host "ClaudeCAD - installazione" -ForegroundColor Cyan
+Write-Host "Progetto: $Repo"
+if ($DryRun) { Write-Host "MODALITA' DI PROVA: nessuna modifica verra' fatta" -ForegroundColor Yellow }
+
+# ------------------------------------------------------------------ 1. controlli
+Step "1. Controlli"
+foreach ($p in @($Addon, (Join-Path $Addon "InitGui.py"), $Server, $ConfigTool, $Rules)) {
+    if (-not (Test-Path $p)) { Fail "manca ${p}: lancia lo script dalla cartella del progetto claude-cad" }
+}
+$verAddon = (Select-String -Path (Join-Path $Addon "claudecad_ops.py") -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
+$verServer = (Select-String -Path $Server -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
+if ($verAddon -ne $verServer) { Fail "versioni incoerenti nel progetto: addon $verAddon, server $verServer" }
+Ok "progetto ClaudeCAD $verAddon"
+
+# FreeCADCmd
+if (-not $FreeCADCmd) {
+    $cands = @()
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA "Programs"))) {
+        if ($root -and (Test-Path $root)) {
+            $cands += Get-ChildItem -Path $root -Directory -Filter "FreeCAD*" -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.FullName "bin\FreeCADCmd.exe" } | Where-Object { Test-Path $_ }
+        }
+    }
+    $pref = $cands | Where-Object { $_ -match "1\.1" } | Select-Object -First 1
+    $FreeCADCmd = if ($pref) { $pref } else { $cands | Select-Object -First 1 }
+}
+if (-not $FreeCADCmd -or -not (Test-Path $FreeCADCmd)) {
+    Fail "FreeCADCmd.exe non trovato: indicane il percorso con -FreeCADCmd 'C:\...\bin\FreeCADCmd.exe'"
+}
+$probe = Join-Path $env:TEMP "claudecad_probe.py"
+@"
+import os, FreeCAD
+print('CCAD_VER=' + '.'.join(FreeCAD.Version()[:3]))
+print('CCAD_MOD=' + os.path.join(FreeCAD.getUserAppDataDir(), 'Mod'))
+import sys
+sys.stdout.flush()
+os._exit(0)
+"@ | Set-Content -Path $probe -Encoding ASCII
+$out = & $FreeCADCmd $probe 2>&1 | Out-String
+Remove-Item $probe -ErrorAction SilentlyContinue
+$fcVer = ([regex]::Match($out, "CCAD_VER=(\S+)")).Groups[1].Value
+$ModDir = ([regex]::Match($out, "CCAD_MOD=(.+)")).Groups[1].Value.Trim()
+if (-not $ModDir) { Fail "non riesco a leggere la cartella Mod da FreeCAD. Output:`n$out" }
+if (-not $fcVer.StartsWith("1.1")) { Warn "FreeCAD ${fcVer}: ClaudeCAD e' verificato su 1.1.x" } else { Ok "FreeCAD $fcVer ($FreeCADCmd)" }
+Ok "cartella Mod: $ModDir"
+
+# Python
+$SysPy = $null
+if (Get-Command py -ErrorAction SilentlyContinue) {
+    $v = & py -3 -c "import sys;print('%d.%d' % sys.version_info[:2])" 2>$null
+    if ($v -and ([version]$v -ge [version]"3.10")) { $SysPy = @("py", "-3"); Ok "Python $v (py -3)" }
+}
+if (-not $SysPy -and (Get-Command python -ErrorAction SilentlyContinue)) {
+    $v = & python -c "import sys;print('%d.%d' % sys.version_info[:2])" 2>$null
+    if ($v -and ([version]$v -ge [version]"3.10")) { $SysPy = @("python"); Ok "Python $v (python)" }
+}
+if (-not $SysPy -and -not $Uninstall) { Fail "serve Python 3.10 o successivo: winget install Python.Python.3.12" }
+
+# ------------------------------------------------------------------ 2. server vecchi
+Step "2. Server MCP 'claudecad' attivi"
+$procs = @(Get-CimInstance Win32_Process -Filter "Name like 'python%'" |
+    Where-Object { $_.CommandLine -like "*claudecad_mcp*" })
+if ($procs.Count -eq 0) { Ok "nessuno" }
+foreach ($p in $procs) {
+    Act "chiudo il processo $($p.ProcessId) avviato $($p.CreationDate)" { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+if (Get-Process -Name FreeCAD -ErrorAction SilentlyContinue) {
+    Warn "FreeCAD e' aperto: chiudilo e riaprilo dopo l'installazione (carica l'addon solo all'avvio)"
+}
+$desktopRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -and ($_.Path -like "*WindowsApps*Claude*" -or $_.Path -like "*AnthropicClaude*")
+}).Count -gt 0
+
+# ------------------------------------------------------------------ 3. junction
+Step "3. Addon nella cartella Mod di FreeCAD"
+$Link = Join-Path $ModDir "ClaudeCAD"
+$item = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
+$isLink = $item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+if ($Uninstall) {
+    if ($isLink) { Act "rimuovo la junction $Link" { cmd /c rmdir "$Link" | Out-Null } }
+    elseif ($item) { Warn "$Link e' una cartella vera: non la tocco" }
+    else { Ok "nessuna junction da rimuovere" }
+} else {
+    if (-not (Test-Path $ModDir)) { Act "creo $ModDir" { New-Item -ItemType Directory -Force -Path $ModDir -ErrorAction Stop | Out-Null } }
+    if ($isLink) {
+        $target = @($item.Target)[0]
+        if ($target -and (Same-Path $target $Addon)) { Ok "junction gia' corretta" }
+        else {
+            Act "la junction punta a '$target': la ricreo verso $Addon" {
+                cmd /c rmdir "$Link" | Out-Null
+                New-Item -ItemType Junction -Path $Link -Target $Addon -ErrorAction Stop | Out-Null
+            }
+        }
+    } elseif ($item) {
+        if (-not $Force) { Fail "$Link e' una cartella vera, non una junction. Rinominala a mano o rilancia con -Force" }
+        $bak = "$Link.bak-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+        Act "rinomino la cartella esistente in $bak e creo la junction" {
+            Rename-Item -LiteralPath $Link -NewName (Split-Path $bak -Leaf) -ErrorAction Stop
+            New-Item -ItemType Junction -Path $Link -Target $Addon -ErrorAction Stop | Out-Null
+        }
+    } else {
+        Act "creo la junction $Link -> $Addon" { New-Item -ItemType Junction -Path $Link -Target $Addon -ErrorAction Stop | Out-Null }
+    }
+}
+
+# ------------------------------------------------------------------ 4. venv
+if (-not $Uninstall) {
+    Step "4. Ambiente Python del server MCP"
+    if (Test-Path $VenvPy) { Ok "venv presente" }
+    else {
+        Act "creo il venv in $McpDir\.venv" {
+            $exe = $SysPy[0]; $rest = @($SysPy | Select-Object -Skip 1)
+            & $exe @rest -m venv (Join-Path $McpDir ".venv")
+            if ($LASTEXITCODE -ne 0) { Fail "creazione del venv non riuscita" }
+        }
+    }
+    Act "installo/aggiorno il pacchetto del server (pip install -e)" {
+        & $VenvPy -m pip install --disable-pip-version-check -q -e $McpDir
+        if ($LASTEXITCODE -ne 0) { Fail "pip install non riuscito (con Python 3.14 prova un venv con py -3.13)" }
+    }
+    if (-not $DryRun) {
+        & $VenvPy -c "import mcp" 2>$null
+        if ($LASTEXITCODE -eq 0) { Ok "SDK mcp importabile" } else { Fail "il pacchetto mcp non si importa nel venv" }
+    }
+
+    # -------------------------------------------------------------- 5. cartella di lavoro
+    Step "5. Cartella di lavoro e regole"
+    if (Test-Path $Workspace) { Ok "$Workspace presente" }
+    else { Act "creo $Workspace" { New-Item -ItemType Directory -Force -Path $Workspace -ErrorAction Stop | Out-Null } }
+    $tpl = Join-Path $Workspace "REGOLE_CLAUDECAD.md"
+    Act "aggiorno $tpl (regole di riferimento)" { Copy-Item -Force $Rules $tpl }
+    $cm = Join-Path $Workspace "CLAUDE.md"
+    if (-not (Test-Path $cm)) { Act "creo $cm con le regole di lavoro" { Copy-Item $Rules $cm } }
+    elseif ((Get-FileHash $cm).Hash -ne (Get-FileHash $Rules).Hash) {
+        Warn "CLAUDE.md esistente non modificato: confrontalo con REGOLE_CLAUDECAD.md e aggiorna anche le istruzioni del Progetto nell'app"
+    } else { Ok "CLAUDE.md aggiornato" }
+}
+
+# ------------------------------------------------------------------ 6. app Claude
+if (-not $SkipDesktop) {
+    Step "6. App Claude (claude_desktop_config.json)"
+    $cfgs = @()
+    $pk = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "Packages") -Directory -Filter "Claude_*" -ErrorAction SilentlyContinue
+    foreach ($d in $pk) { $cfgs += Join-Path $d.FullName "LocalCache\Roaming\Claude\claude_desktop_config.json" }
+    $cfgs += Join-Path $env:APPDATA "Claude\claude_desktop_config.json"
+    $existing = @($cfgs | Where-Object { Test-Path $_ })
+    if ($existing.Count -gt 0) { $targets = $existing }
+    elseif ($pk) { $targets = @($cfgs[0]) }
+    elseif (Test-Path (Join-Path $env:APPDATA "Claude")) { $targets = @($cfgs[-1]) }
+    else { $targets = @(); Warn "app Claude non trovata: passo saltato" }
+    if ($targets.Count -gt 0 -and $desktopRunning -and -not $DryRun) {
+        Warn "l'app Claude e' aperta: chiudila con Quit (icona nell'area di notifica) e rilancia l'installer. Configurazione non modificata"
+        $targets = @()
+    }
+    $toolPy = if (Test-Path $VenvPy) { @($VenvPy) } else { $SysPy }
+    if (-not $toolPy -and $targets.Count -gt 0) {
+        Warn "nessun Python disponibile per modificare la configurazione dell'app: passo saltato"
+        $targets = @()
+    }
+    foreach ($cfg in $targets) {
+        $exe = $toolPy[0]; $rest = @($toolPy | Select-Object -Skip 1)
+        $cmdArgs = if ($Uninstall) { @($ConfigTool, "remove", $cfg) } else { @($ConfigTool, "add", $cfg, $VenvPy, $Server) }
+        if ($DryRun) { $cmdArgs += "--dry-run" }
+        & $exe @rest @cmdArgs
+        if ($LASTEXITCODE -ne 0) { Warn "modifica di $cfg non riuscita" } else { Ok $cfg }
+    }
+}
+
+# ------------------------------------------------------------------ 7. Claude Code
+if (-not $SkipClaudeCode) {
+    Step "7. Claude Code"
+    if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Warn "comando 'claude' non trovato: passo saltato" }
+    else {
+        Act "rimuovo l'eventuale registrazione precedente" {
+            & claude mcp remove -s user claudecad 2>&1 | Out-Null
+        }
+        if (-not $Uninstall) {
+            Act "registro claudecad (scope user)" {
+                & claude mcp add -s user claudecad '--' $VenvPy $Server
+                if ($LASTEXITCODE -ne 0) { Warn "claude mcp add non riuscito" }
+            }
+            if (-not $DryRun) {
+                $list = & claude mcp list 2>&1 | Out-String
+                if ($list -match "claudecad") { Ok "claudecad presente in 'claude mcp list'" }
+                else { Warn "claudecad non compare in 'claude mcp list'" }
+            }
+        }
+    }
+}
+
+# ------------------------------------------------------------------ 8. test
+if (-not $Uninstall -and -not $SkipTests) {
+    Step "8. Test automatici (FreeCADCmd)"
+    if ($DryRun) { Info "[prova] eseguirei tests\run_tests.py" }
+    else {
+        $res = & $FreeCADCmd (Join-Path $Repo "tests\run_tests.py") 2>&1 | Out-String
+        $fails = ($res -split "`n") | Where-Object { $_ -match "^FAIL" }
+        $summary = ([regex]::Match($res, "(\d+/\d+ test superati)")).Groups[1].Value
+        if ($LASTEXITCODE -eq 0) { Ok $summary }
+        else {
+            $fails | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
+            Warn "test non tutti superati ($summary): manda l'output completo di tests\run_tests.py"
+        }
+    }
+}
+
+# ------------------------------------------------------------------ riepilogo
+Step "Riepilogo"
+if ($script:Warnings.Count -eq 0) { Ok "nessun avviso" }
+else { $script:Warnings | ForEach-Object { Write-Host "   !!  $_" -ForegroundColor Yellow } }
+if (-not $Uninstall -and -not $DryRun) {
+    Write-Host ""
+    Write-Host "Prossimi passi:"
+    Write-Host "  1. apri FreeCAD: nella Report view 'ClaudeCAD: RPC avviato' e 'pannello ... disponibile'"
+    Write-Host "  2. apri l'app Claude e una CHAT NUOVA nel Progetto FreeCAD"
+    Write-Host "  3. chiedi: 'usa lo strumento version di claudecad' -> addon e server $verAddon"
+}
