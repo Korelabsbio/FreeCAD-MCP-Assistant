@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.5.3**. Fasi 1–4 verificate su FreeCAD 1.1.3 (test automatici e prova in chat).
+Versione **0.5.4**. Fasi 1–4 verificate su FreeCAD 1.1.3 (test automatici e prova in chat).
 
 ## Contenuto
 
@@ -19,12 +19,13 @@ Versione **0.5.3**. Fasi 1–4 verificate su FreeCAD 1.1.3 (test automatici e pr
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (40)
+## Strumenti (46)
 
 | Gruppo | Strumenti |
 |---|---|
 | Stato | `version`, `get_state`, `sketch_status`, `recompute` |
-| Documento | `new_document`, `create_body`, `create_datum_plane` |
+| Documento | `new_document`, `list_documents`, `set_active_document`, `create_body`, `create_datum_plane` |
+| Corpi | `set_body_placement`, `find_faces`, `align_bodies`, `check_interference` |
 | Sketch | `create_sketch`, `add_geometry`, `add_constraints`, `set_datum`, `delete_constraints`, `delete_geometry` |
 | Feature | `pad`, `pocket` (anche `through_all`), `edit_feature`, `revolve`, `groove`, `hole` |
 | Spigoli | `find_edges`, `fillet`, `chamfer` |
@@ -88,6 +89,29 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
   modello o il piano sono cambiati e la cronologia di *Ripeti* non corrisponde più.
   Da chat: `restore_rolled_back_steps`.
 
+## Più corpi nello stesso documento (0.5.4)
+
+- Regola: con «sul documento attivo» nella richiesta Claude aggiunge un Body al
+  documento attivo; senza, crea un documento nuovo.
+- `set_body_placement`: posizione assoluta (x, y, z, rotazione attorno a X/Y/Z).
+  Collegabile ai parametri: `link_to_parameter(body, "Placement.Base.x", "interasse")`
+  (anche `.y`, `.z`, `Placement.Rotation.Angle`).
+- `find_faces`: facce con normale esterna (piane) o asse e raggio (cilindriche).
+- `align_bodies` (statico: non segue modifiche successive del corpo fisso):
+
+  | riferimento mobile → fisso | risultato | `offset_mm` |
+  |---|---|---|
+  | cerchio → cerchio | coassiali, centri sovrapposti | lungo la normale |
+  | piano → piano | facce a contatto | gioco tra le facce |
+  | cerchio → piano | cerchio appoggiato sulla faccia | distanza |
+  | cilindro → cilindro | coassiali, quota assiale invariata | lungo l'asse |
+  | linea → linea | stessa retta | lungo lo spigolo |
+
+  Per cerchi e facce piane la direzione è la normale esterna del corpo
+  (per un cerchio, quella della faccia piana adiacente): «contatto» significa
+  facce una contro l'altra; `flip=true` le rende concordi.
+- `check_interference`: volume comune e distanza minima tra due Body.
+
 ## Controllo di versione
 
 Alla prima chiamata il server MCP verifica che FreeCAD abbia caricato l'addon
@@ -149,7 +173,7 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`122/122 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3).
+`143/143 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi).
 Il pannello grafico non è coperto: va provato a mano.
 
 ## Installazione da zero
@@ -183,6 +207,13 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   (body, sketch, piano di appoggio, geometria, vincoli, feature, parametri)
   e ASPETTA la mia conferma esplicita. get_state, sketch_status,
   get_parameters e get_plan sono ammessi senza conferma.
+- Documento di lavoro: se la richiesta contiene "sul documento attivo",
+  lavora nel documento attivo di FreeCAD (verifica con list_documents
+  quale è) e aggiungi un nuovo Body. Se la richiesta non lo specifica,
+  crea un documento nuovo.
+- Un Body aggiunto a un documento esistente va posizionato con
+  set_body_placement o align_bodies e verificato con check_interference
+  prima di proseguire.
 - Dopo la conferma scrivi il piano con update_plan. Per ogni passo:
   set_step_status in_progress PRIMA di eseguirlo, poi done con gli oggetti
   creati, oppure error con una nota. Se il piano cambia, aggiornalo con

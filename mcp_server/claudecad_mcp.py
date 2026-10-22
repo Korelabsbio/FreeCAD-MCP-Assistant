@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -17,6 +17,11 @@ mcp = _Server(
     "claudecad",
     instructions=(
         "Assistente di modellazione FreeCAD 1.1 basato su PartDesign. "
+        "Documento di lavoro: se la richiesta contiene 'sul documento attivo', lavora "
+        "nel documento attivo (verifica con list_documents) e aggiungi un nuovo Body; "
+        "altrimenti crea un documento nuovo. Un Body aggiunto a un documento esistente va "
+        "posizionato (set_body_placement o align_bodies) e verificato con "
+        "check_interference. "
         "Flusso: 1) proponi all'utente un piano (body, sketch, piani di appoggio, "
         "operazioni) e attendi conferma; dopo la conferma scrivilo con update_plan "
         "(lo vede nel pannello di FreeCAD); per ogni passo chiama set_step_status "
@@ -469,6 +474,66 @@ def restore_rolled_back_steps() -> str:
     rimette passi, stati e oggetti com'erano. Funziona solo subito dopo l'annullamento:
     se nel frattempo il modello o il piano sono cambiati viene rifiutato."""
     return _out(_call("restore_rolled_back_steps"))
+
+
+# ------------------------------------------------------------ documenti e corpi
+
+@mcp.tool()
+def list_documents() -> str:
+    """Documenti aperti in FreeCAD: nome, etichetta, file, quale e' attivo, Body, piano."""
+    return _out(_call("list_documents"))
+
+
+@mcp.tool()
+def set_active_document(name: str) -> str:
+    """Rende attivo un documento aperto (per nome o etichetta). Tutti gli strumenti
+    lavorano sul documento attivo."""
+    return _out(_call("set_active_document", name))
+
+
+@mcp.tool()
+def set_body_placement(body: str, x_mm: float = 0.0, y_mm: float = 0.0, z_mm: float = 0.0,
+                       axis: str = "Z", angle_deg: float = 0.0) -> str:
+    """Posizione assoluta di un Body: traslazione e rotazione attorno a X, Y o Z.
+    Rifiutata se la posizione e' collegata a parametri (usa set_parameter).
+    Per collegarla: link_to_parameter(body, "Placement.Base.x", "interasse");
+    target ammessi: Placement.Base.x/y/z, Placement.Rotation.Angle."""
+    return _out(_call("set_body_placement", body, x_mm, y_mm, z_mm, axis, angle_deg))
+
+
+@mcp.tool()
+def find_faces(where: dict | None = None, body: str | None = None) -> str:
+    """Facce del solido di un Body (coordinate globali) con nome FaceN, tipo, area,
+    centro e normale esterna (piane) o asse e raggio (cilindriche). Filtri in where:
+      "type": "plane" | "cylinder" | "other"
+      "normal": "z", "-z", "+x", ... (piane, verso esterno)
+      "axis": "x" | "y" | "z" (cilindri)
+      "x"/"y"/"z": faccia interamente a quella coordinata; "x_min".."z_max"; "radius".
+    Esempio: {"type": "plane", "normal": "z", "z": 10} = faccia superiore a z=10."""
+    return _out(_call("find_faces", where, body))
+
+
+@mcp.tool()
+def align_bodies(moving_body: str, moving_ref: str, fixed_body: str, fixed_ref: str,
+                 offset_mm: float = 0.0, flip: bool = False) -> str:
+    """Sposta moving_body allineando un suo riferimento a uno di fixed_body (statico:
+    non segue modifiche successive). Riferimenti EdgeN/FaceN da find_edges/find_faces.
+    Coppie ammesse:
+      cerchio->cerchio: coassiali, centri sovrapposti; offset lungo la normale
+      piano->piano: facce a contatto (normali opposte); offset = gioco tra le facce
+      cerchio->piano: cerchio appoggiato sulla faccia; offset = distanza
+      cilindro->cilindro: coassiali, posizione assiale invariata; offset lungo l'asse
+      linea->linea: stessa retta; offset lungo lo spigolo
+    flip=true: normali concordi invece che opposte (o verso opposto per assi).
+    Restituisce la nuova posizione e l'interferenza con fixed_body."""
+    return _out(_call("align_bodies", moving_body, moving_ref, fixed_body, fixed_ref,
+                      offset_mm, flip))
+
+
+@mcp.tool()
+def check_interference(body_a: str, body_b: str) -> str:
+    """Volume in comune tra due Body (0 se non si compenetrano) e distanza minima."""
+    return _out(_call("check_interference", body_a, body_b))
 
 
 def main():

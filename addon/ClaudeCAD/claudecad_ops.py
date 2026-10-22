@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 
 EXPORTED = [
     "version",
@@ -64,6 +64,12 @@ EXPORTED = [
     "get_plan",
     "rollback_to_step",
     "restore_rolled_back_steps",
+    "list_documents",
+    "set_active_document",
+    "set_body_placement",
+    "find_faces",
+    "align_bodies",
+    "check_interference",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -401,7 +407,8 @@ def version():
 def get_state():
     doc = App.ActiveDocument
     if doc is None:
-        return {"ok": True, "document": None, "workspace_root": _workspace_root()}
+        return {"ok": True, "document": None, "workspace_root": _workspace_root(),
+                "documents": _documents_brief()}
     bodies = []
     for b in doc.Objects:
         if b.TypeId != "PartDesign::Body":
@@ -414,7 +421,11 @@ def get_state():
         })
     others = [_obj_info(o) for o in doc.RootObjects
               if o.TypeId != "PartDesign::Body" and o.Name != SHEET_NAME]
+    for binfo in bodies:
+        pl = doc.getObject(binfo["name"]).Placement
+        binfo["placement"] = _placement_info(pl)
     state = {"ok": True, "document": doc.Name, "file": doc.FileName or None,
+             "documents": _documents_brief(),
              "workspace_root": _workspace_root(), "bodies": bodies,
              "parameters": _list_parameters(doc) if _sheet(doc) else [],
              "other_root_objects": others}
@@ -862,6 +873,8 @@ def _resolve_target(o, target):
         if not o.getDriving(idx):
             raise ValueError(f"il vincolo {target} e' di riferimento (non guida la geometria)")
         return _constraint_paths(o, idx)[0], f"quota {c.Name or idx}"
+    if target in _PLACEMENT_TARGETS and "Placement" in o.PropertiesList:
+        return target, f"posizione {target}"
     if target not in o.PropertiesList:
         raise KeyError(f"{o.Name} non ha la proprieta' '{target}'")
     return target, f"proprieta' {target}"
@@ -1178,7 +1191,8 @@ def find_edges(where=None, body=None):
         raise ValueError(f"{b.Name} non ha ancora un solido")
     where = dict(where or {})
     tol = float(where.pop("tolerance", 1e-3))
-    edges = [_edge_info(i, e) for i, e in enumerate(tip.Shape.Edges)]
+    # b.Shape = solido del Tip nella posizione del Body (coordinate globali), stessi nomi EdgeN
+    edges = [_edge_info(i, e) for i, e in enumerate(b.Shape.Edges)]
     found = [e for e in edges if _edge_matches(e, where, tol)]
     return {"ok": True, "body": b.Name, "solid": tip.Name, "total_edges": len(edges),
             "count": len(found), "edges": found}
@@ -1637,3 +1651,272 @@ def restore_rolled_back_steps():
     res = _plan_view(doc, plan)
     res.update(redone=redone, restored_steps=list(by_id), volumes_mm3=_volumes(doc))
     return res
+
+
+
+# ---------------------------------------------------------------- documenti e corpi (0.5.4)
+
+_PLACEMENT_TARGETS = ("Placement.Base.x", "Placement.Base.y", "Placement.Base.z",
+                      "Placement.Rotation.Angle")
+
+
+def _placement_info(pl):
+    ax = pl.Rotation.Axis
+    return {"x_mm": _r(pl.Base.x), "y_mm": _r(pl.Base.y), "z_mm": _r(pl.Base.z),
+            "axis": [_r(ax.x), _r(ax.y), _r(ax.z)], "angle_deg": _r(math.degrees(pl.Rotation.Angle))}
+
+
+def _documents_brief():
+    active = App.ActiveDocument.Name if App.ActiveDocument else None
+    out = []
+    for name, d in App.listDocuments().items():
+        out.append({"name": name, "label": d.Label, "file": d.FileName or None, "active": name == active,
+                    "bodies": [o.Name for o in d.Objects if o.TypeId == "PartDesign::Body"],
+                    "has_plan": bool(_load_plan(d))})
+    return out
+
+
+def list_documents():
+    return {"ok": True, "documents": _documents_brief()}
+
+
+def set_active_document(name):
+    docs = App.listDocuments()
+    if name not in docs:
+        labels = {d.Label: n for n, d in docs.items()}
+        if name in labels:
+            name = labels[name]
+        else:
+            raise KeyError(f"documento '{name}' non aperto: {', '.join(docs) or 'nessuno'}")
+    App.setActiveDocument(name)
+    try:  # anche la GUI, se c'e'
+        import FreeCADGui as Gui
+        gdoc = Gui.getDocument(name)
+        if gdoc is not None:
+            Gui.ActiveDocument = gdoc
+    except Exception:
+        pass
+    return {"ok": True, "active": App.ActiveDocument.Name, "documents": _documents_brief()}
+
+
+def _placement_locked(o):
+    exprs = _expressions(o)
+    return [k for k in exprs if k.startswith("Placement")]
+
+
+def set_body_placement(body, x_mm=0.0, y_mm=0.0, z_mm=0.0, axis="Z", angle_deg=0.0):
+    """Posizione assoluta di un Body: traslazione e rotazione attorno a X, Y o Z."""
+    axes = {"X": App.Vector(1, 0, 0), "Y": App.Vector(0, 1, 0), "Z": App.Vector(0, 0, 1)}
+    if str(axis).upper() not in axes:
+        raise ValueError("axis deve essere X, Y o Z")
+
+    def op(doc):
+        b = _obj(body)
+        if b.TypeId != "PartDesign::Body":
+            raise ValueError(f"{body} non e' un Body")
+        locked = _placement_locked(b)
+        if locked:
+            raise PermissionError(f"la posizione di {body} e' guidata da parametri ({', '.join(locked)}): "
+                                  "usa set_parameter, oppure scollega con unlink_parameter")
+        old = _placement_info(b.Placement)
+        b.Placement = App.Placement(App.Vector(float(x_mm), float(y_mm), float(z_mm)),
+                                    App.Rotation(axes[str(axis).upper()], float(angle_deg)))
+        doc.recompute()
+        return {"ok": True, "body": b.Name, "old": old, "new": _placement_info(b.Placement)}
+    return _transaction(f"posiziona {body}", op)
+
+
+# --- facce
+
+def _vec(v):
+    return [_r(v.x), _r(v.y), _r(v.z)]
+
+
+def _face_normal(f):
+    u0, u1, v0, v1 = f.ParameterRange
+    n = f.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
+    n.normalize()
+    return n
+
+
+def _face_info(i, f):
+    s = f.Surface
+    info = {"name": f"Face{i + 1}", "area": _r(f.Area)}
+    if isinstance(s, Part.Plane):
+        info.update(type="plane", center=_vec(f.CenterOfMass), normal=_vec(_face_normal(f)))
+    elif isinstance(s, Part.Cylinder):
+        info.update(type="cylinder", radius=_r(s.Radius), axis=_vec(s.Axis), axis_point=_vec(s.Center))
+    else:
+        info["type"] = "other"
+    bb = f.BoundBox
+    info["bbox"] = [_r(bb.XMin), _r(bb.YMin), _r(bb.ZMin), _r(bb.XMax), _r(bb.YMax), _r(bb.ZMax)]
+    return info
+
+
+def _face_matches(info, where, tol):
+    axis_idx = {"x": 0, "y": 1, "z": 2}
+    t = where.get("type")
+    if t and info["type"] != t:
+        return False
+    nrm = where.get("normal")  # "z", "-z", "+x", ...: solo facce piane, verso esterno
+    if nrm:
+        if info["type"] != "plane":
+            return False
+        key = nrm.lower().lstrip("+")
+        sign = -1 if key.startswith("-") else 1
+        i = axis_idx[key.lstrip("-")]
+        if abs(info["normal"][i] - sign) > tol:
+            return False
+    ax = where.get("axis")  # solo cilindri
+    if ax:
+        i = axis_idx[ax.lower()]
+        if info["type"] != "cylinder" or abs(abs(info["axis"][i]) - 1) > tol:
+            return False
+    bb = info["bbox"]
+    for k, i in axis_idx.items():
+        if k in where:
+            v = float(where[k])
+            if abs(bb[i] - v) > tol or abs(bb[i + 3] - v) > tol:
+                return False
+        if f"{k}_min" in where and bb[i] < float(where[f"{k}_min"]) - tol:
+            return False
+        if f"{k}_max" in where and bb[i + 3] > float(where[f"{k}_max"]) + tol:
+            return False
+    if "radius" in where and (info["type"] != "cylinder" or abs(info["radius"] - float(where["radius"])) > tol):
+        return False
+    return True
+
+
+def find_faces(where=None, body=None):
+    """Facce del solido del Body (coordinate globali) filtrate per criteri geometrici."""
+    b = _default_body(body)
+    if b.Shape.isNull() or not b.Shape.Solids:
+        raise ValueError(f"{b.Name} non ha ancora un solido")
+    where = dict(where or {})
+    tol = float(where.pop("tolerance", 1e-3))
+    faces = [_face_info(i, f) for i, f in enumerate(b.Shape.Faces)]
+    found = [f for f in faces if _face_matches(f, where, tol)]
+    return {"ok": True, "body": b.Name, "total_faces": len(faces), "count": len(found), "faces": found}
+
+
+# --- allineamento
+
+def _subshape(body, ref):
+    sh = body.Shape
+    ref = str(ref)
+    try:
+        if ref.startswith("Edge"):
+            return "edge", sh.Edges[int(ref[4:]) - 1]
+        if ref.startswith("Face"):
+            return "face", sh.Faces[int(ref[4:]) - 1]
+    except (ValueError, IndexError):
+        pass
+    raise ValueError(f"riferimento '{ref}' non valido per {body.Name}: usa EdgeN o FaceN da find_edges/find_faces")
+
+
+def _ref_geometry(body, ref):
+    """(tipo, punto, direzione). Per cerchi e facce piane la direzione e' la normale
+    esterna del corpo (cosi' 'contatto' significa facce una contro l'altra)."""
+    kind, sub = _subshape(body, ref)
+    if kind == "face":
+        s = sub.Surface
+        if isinstance(s, Part.Plane):
+            return "plane", App.Vector(sub.CenterOfMass), _face_normal(sub)
+        if isinstance(s, Part.Cylinder):
+            a = App.Vector(s.Axis)
+            a.normalize()
+            return "cylinder", App.Vector(s.Center), a
+        raise ValueError(f"{ref}: solo facce piane o cilindriche")
+    c = sub.Curve
+    if isinstance(c, Part.Circle):
+        axis = App.Vector(c.Axis)
+        axis.normalize()
+        direction = axis
+        for f in body.Shape.ancestorsOfType(sub, Part.Face):
+            if isinstance(f.Surface, Part.Plane):
+                n = _face_normal(f)
+                if abs(abs(n.dot(axis)) - 1) < 1e-6:
+                    direction = n
+                    break
+        return "circle", App.Vector(c.Center), direction
+    if isinstance(c, Part.Line):
+        a, b = sub.Vertexes[0].Point, sub.Vertexes[-1].Point
+        d = b - a
+        d.normalize()
+        return "line", App.Vector(a), d
+    raise ValueError(f"{ref}: solo spigoli circolari o dritti")
+
+
+def _min_rotation(src, dst):
+    if (src - dst).Length < 1e-9:
+        return App.Rotation()
+    return App.Rotation(src, dst)
+
+
+def _interference(a, b):
+    common = a.Shape.common(b.Shape)
+    vol = common.Volume if not common.isNull() else 0.0
+    dist = a.Shape.distToShape(b.Shape)[0]
+    return {"common_volume_mm3": round(vol, 3), "min_distance_mm": _r(dist),
+            "interfere": vol > 1e-6}
+
+
+_PAIRS = {("circle", "circle"), ("plane", "plane"), ("circle", "plane"),
+          ("cylinder", "cylinder"), ("line", "line")}
+
+
+def _alignment_transform(mk, mp, md, fk, fp, fd, off, flip):
+    """Placement globale g da applicare al corpo mobile (nuovo = g * vecchio).
+    mp/md e fp/fd: punto e direzione dei riferimenti mobile e fisso (globali)."""
+    if mk in ("cylinder", "line"):
+        # assi senza verso: rotazione minima verso +fd o -fd; flip sceglie l'altro
+        target = fd if md.dot(fd) >= 0 else fd * -1
+        if flip:
+            target = target * -1
+    else:
+        target = fd if flip else fd * -1  # contatto: normali esterne opposte
+    rot = _min_rotation(md, target)
+    # la rotazione avviene attorno a mp, che quindi resta fermo; poi traslazione t
+    if mk == fk == "circle":
+        t = (fp + fd * off) - mp  # centri sovrapposti, offset lungo la normale fissa
+    elif mk == fk and mk in ("cylinder", "line"):
+        v = mp - fp  # proiezione sull'asse fisso: posizione assiale invariata, poi offset
+        t = (fp + fd * v.dot(fd) + fd * off) - mp
+    else:  # appoggio su un piano: solo lungo la normale (spostamento minimo nel piano)
+        t = fd * (off - (mp - fp).dot(fd))
+    return App.Placement(t + mp - rot.multVec(mp), rot)
+
+
+def align_bodies(moving_body, moving_ref, fixed_body, fixed_ref, offset_mm=0.0, flip=False):
+    """Sposta moving_body allineando un suo riferimento (EdgeN/FaceN) a uno di fixed_body."""
+    def op(doc):
+        mb, fb = _obj(moving_body), _obj(fixed_body)
+        for b in (mb, fb):
+            if b.TypeId != "PartDesign::Body":
+                raise ValueError(f"{b.Name} non e' un Body")
+        if mb is fb:
+            raise ValueError("moving_body e fixed_body devono essere diversi")
+        locked = _placement_locked(mb)
+        if locked:
+            raise PermissionError(f"la posizione di {moving_body} e' guidata da parametri ({', '.join(locked)}): "
+                                  "scollegala con unlink_parameter prima di allinearla")
+        mk, mp, md = _ref_geometry(mb, moving_ref)
+        fk, fp, fd = _ref_geometry(fb, fixed_ref)
+        if (mk, fk) not in _PAIRS:
+            raise ValueError(f"combinazione non supportata: {mk} -> {fk}. Ammesse: cerchio->cerchio, "
+                             "piano->piano, cerchio->piano, cilindro->cilindro, linea->linea")
+        g = _alignment_transform(mk, mp, md, fk, fp, fd, float(offset_mm), bool(flip))
+        old = _placement_info(mb.Placement)
+        mb.Placement = g.multiply(mb.Placement)
+        doc.recompute()
+        return {"ok": True, "pair": f"{mk}->{fk}", "body": mb.Name, "old": old,
+                "new": _placement_info(mb.Placement), "interference": _interference(mb, fb)}
+    return _transaction(f"allinea {moving_body} a {fixed_body}", op)
+
+
+def check_interference(body_a, body_b):
+    a, b = _obj(body_a), _obj(body_b)
+    for x in (a, b):
+        if x.Shape.isNull() or not x.Shape.Solids:
+            raise ValueError(f"{x.Name} non ha un solido")
+    return dict({"ok": True, "body_a": a.Name, "body_b": b.Name}, **_interference(a, b))

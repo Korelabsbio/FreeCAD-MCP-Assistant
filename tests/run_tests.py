@@ -536,11 +536,105 @@ def run_plan():
           App.ActiveDocument.getObject(extra) is None and len(rb["undone"]) == 1, rb["undone"])
 
 
+def ring(body, ro, ri, h, label):
+    s = o.create_sketch(body, "XY_Plane")["sketch"]
+    o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": ro},
+                       {"type": "circle", "center": [0, 0], "r": ri}])
+    return o.pad(s, h, False, False, label)["feature"]["name"]
+
+
+def bbox(name):
+    return App.ActiveDocument.getObject(name).Shape.BoundBox
+
+
+def run_assembly():
+    print("\n--- Documenti, posizione e allineamento (0.5.4)")
+    o.new_document("AL")
+    al_name = App.ActiveDocument.Name
+    fl = o.create_body("Flangia")["body"]
+    ring(fl, 40, 15, 10, "Disco")
+    ru = o.create_body("Ruota")["body"]
+    ring(ru, 25, 15, 8, "Corona")
+
+    docs = o.list_documents()["documents"]
+    check("list_documents: documento attivo con 2 Body",
+          any(d["name"] == al_name and d["active"] and len(d["bodies"]) == 2 for d in docs), docs)
+    other = [d["name"] for d in docs if d["name"] != al_name][0]
+    o.set_active_document(other)
+    check("set_active_document su un altro documento", App.ActiveDocument.Name == other)
+    o.set_active_document(al_name)
+    gs = o.get_state()
+    check("get_state: documenti e posizione dei Body",
+          len(gs["documents"]) >= 2 and gs["bodies"][1]["placement"]["z_mm"] == 0, gs["bodies"][1])
+    expect_error("documento inesistente", lambda: o.set_active_document("NonEsiste"), "KeyError")
+
+    ci = o.check_interference(ru, fl)
+    check("interferenza iniziale (corpi sovrapposti)",
+          ci["interfere"] and near(ci["common_volume_mm3"], PI * (625 - 225) * 8, 0.1), ci)
+
+    top = o.find_faces({"type": "plane", "normal": "z", "z": 10}, fl)
+    bot = o.find_faces({"type": "plane", "normal": "-z", "z": 0}, ru)
+    check("find_faces: faccia superiore della flangia", top["count"] == 1, top)
+    check("find_faces: faccia inferiore della ruota", bot["count"] == 1, bot)
+    al = o.align_bodies(ru, bot["faces"][0]["name"], fl, top["faces"][0]["name"], 0, False)
+    b = bbox(ru)
+    check("piano->piano: ruota appoggiata (z 10..18)", near(b.ZMin, 10) and near(b.ZMax, 18), al)
+    check("piano->piano: a contatto senza interferenza",
+          not al["interference"]["interfere"] and near(al["interference"]["min_distance_mm"], 0), al["interference"])
+    bot = o.find_faces({"type": "plane", "normal": "-z", "z": 10}, ru)
+    al = o.align_bodies(ru, bot["faces"][0]["name"], fl, top["faces"][0]["name"], 0.5, False)
+    check("piano->piano con gioco 0,5", near(bbox(ru).ZMin, 10.5) and
+          near(al["interference"]["min_distance_mm"], 0.5), al["interference"])
+
+    o.set_body_placement(ru, 30, 0, 0, "Z", 0)
+    check("set_body_placement x=30", near(bbox(ru).Center.x, 30) and near(bbox(ru).ZMin, 0))
+    me = o.find_edges({"type": "circle", "radius": 15, "z": 0}, ru)["edges"]
+    fe = o.find_edges({"type": "circle", "radius": 15, "z": 10}, fl)["edges"]
+    al = o.align_bodies(ru, me[0]["name"], fl, fe[0]["name"], 0, False)
+    b = bbox(ru)
+    check("cerchio->cerchio: foro della ruota sul foro della flangia",
+          near(b.Center.x, 0) and near(b.Center.y, 0) and near(b.ZMin, 10), al)
+    check("cerchio->cerchio: nessuna interferenza", not al["interference"]["interfere"], al["interference"])
+
+    bot = o.find_faces({"type": "plane", "normal": "-z", "z": 10}, ru)
+    al = o.align_bodies(ru, bot["faces"][0]["name"], fl, top["faces"][0]["name"], 0, True)
+    check("flip: ruota capovolta dentro la flangia (interferenza)", al["interference"]["interfere"]
+          and near(bbox(ru).ZMax, 10), al)
+
+    o.set_body_placement(ru, 50, 0, 3, "Z", 0)
+    mc = o.find_faces({"type": "cylinder", "radius": 15}, ru)["faces"]
+    fc = o.find_faces({"type": "cylinder", "radius": 15}, fl)["faces"]
+    al = o.align_bodies(ru, mc[0]["name"], fl, fc[0]["name"], 0, False)
+    b = bbox(ru)
+    check("cilindro->cilindro: coassiali, quota assiale invariata (z=3)",
+          near(b.Center.x, 0) and near(b.Center.y, 0) and near(b.ZMin, 3), al)
+    ru_top = o.find_faces({"type": "plane", "normal": "z"}, ru)["faces"][0]["name"]
+    expect_error("coppia non supportata (piano->cerchio)",
+                 lambda: o.align_bodies(ru, ru_top, fl, fe[0]["name"]), "ValueError")
+
+    o.set_body_placement(ru, 95, 0, 0, "Z", 0)
+    ci = o.check_interference(ru, fl)
+    check("ruota accanto: nessuna interferenza, distanza 30",
+          not ci["interfere"] and near(ci["min_distance_mm"], 30), ci)
+    o.set_parameter("interasse", 95, "mm", "distanza tra gli assi")
+    o.link_to_parameter(ru, "Placement.Base.x", "interasse")
+    o.set_parameter("interasse", 100, "mm", None)
+    check("posizione collegata al parametro interasse", near(bbox(ru).Center.x, 100), bbox(ru).Center.x)
+    expect_error("set_body_placement su posizione collegata",
+                 lambda: o.set_body_placement(ru, 0, 0, 0), "PermissionError")
+    expect_error("align_bodies su posizione collegata",
+                 lambda: o.align_bodies(ru, mc[0]["name"], fl, fc[0]["name"]), "PermissionError")
+    o.unlink_parameter(ru, "Placement.Base.x")
+    o.set_body_placement(ru, 0, 0, 20, "Z", 0)
+    check("dopo unlink: posizione di nuovo libera", near(bbox(ru).ZMin, 20))
+
+
 try:
     run()
     run_params()
     run_features()
     run_plan()
+    run_assembly()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))
