@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 
 EXPORTED = [
     "version",
@@ -1312,6 +1312,11 @@ def linear_pattern(features, direction, count, length_mm=None, spacing_mm=None, 
             f.Direction2 = _axis_ref(body, sk, direction2)
             _pattern_mode(f, "2", length2_mm, spacing2_mm)
             f.Occurrences2 = int(count2)
+        # FreeCAD 1.1.3: su una feature appena creata Spacings2 viene riempito con 0.0
+        # (copie a distanza zero) invece di -1.0 (= usa il passo generale). Lo forziamo.
+        for suffix, n in (("", int(count)), ("2", int(count2) if direction2 else 1)):
+            if "Spacings" + suffix in f.PropertiesList:
+                setattr(f, "Spacings" + suffix, [-1.0] * max(n - 1, 0))
     return _transformed("LinearPattern", features, label, cfg)
 
 

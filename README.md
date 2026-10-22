@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.4.1** (fase 4: feature). Fasi 1 e 2 verificate su FreeCAD 1.1.3.
+Versione **0.4.2** (fase 4: feature). Fasi 1 e 2 verificate su FreeCAD 1.1.3.
 
 ## Contenuto
 
@@ -129,6 +129,9 @@ Vedi la cronologia: addon con junction nella cartella `Mod`
   L'addon usa `SideType` se esiste, altrimenti `Midplane`.
 - Pocket asporta nel verso opposto alla normale dello sketch: se il materiale
   è dall'altra parte servono `reversed=true` o `symmetric=true`.
+- `LinearPattern` con seconda direzione: su una feature appena creata FreeCAD
+  1.1.3 inizializza `Spacings2` a `0.0` (copie sovrapposte) invece di `-1.0`
+  (passo generale). L'addon imposta esplicitamente `Spacings`/`Spacings2` a `-1.0`.
 
 ## Prossimi passi
 
