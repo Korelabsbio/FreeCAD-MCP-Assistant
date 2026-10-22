@@ -493,6 +493,21 @@ def run_plan():
     stt = {s["id"]: s["status"] for s in rb["plan"]["steps"]}
     check("rollback: passo 1 eseguito, 2 e 3 pianificati",
           stt == {"1": "done", "2": "planned", "3": "planned"}, stt)
+    # ripristino subito dopo l'annullamento
+    ok, info = o.can_restore()
+    check("dopo annullamento: ripristino disponibile", ok, info)
+    rs = o.restore_rolled_back_steps()
+    stt = {s["id"]: s["status"] for s in rs["plan"]["steps"]}
+    check("ripristino: foro e piano datum tornati", d.getObject(pk) is not None and d.getObject(top) is not None,
+          rs["redone"])
+    check("ripristino: anche la modifica manuale", near(d.getObject(pad).Length.Value, 12), d.getObject(pad).Length)
+    check("ripristino: passo 2 di nuovo eseguito", stt.get("2") == "done", stt)
+    check("ripristino: non ripetibile", o.can_restore()[0] is False)
+    o.rollback_to_step("2", True)
+    o.create_datum_plane(body, "XY_Plane", 30, 0, 0, "Nuovo")
+    ok, why = o.can_restore()
+    check("nuova operazione dopo l'annullamento: ripristino disattivato", not ok, why)
+    expect_error("ripristino rifiutato", lambda: o.restore_rolled_back_steps(), "RuntimeError")
     expect_error("rollback di passo mai avviato", lambda: o.rollback_to_step("3"), "ValueError")
     expect_error("update_plan senza passo eseguito",
                  lambda: o.update_plan("x", [{"id": "2", "title": "Foro passante r=3"}]), "PermissionError")

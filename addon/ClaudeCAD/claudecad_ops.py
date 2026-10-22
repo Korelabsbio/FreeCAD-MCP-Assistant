@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 
 EXPORTED = [
     "version",
@@ -63,6 +63,7 @@ EXPORTED = [
     "set_step_status",
     "get_plan",
     "rollback_to_step",
+    "restore_rolled_back_steps",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -1467,6 +1468,7 @@ def update_plan(title, steps):
             if ids.index(s["parent"]) > ids.index(s["id"]):
                 raise ValueError(f"il parent {s['parent']} deve precedere il passo {s['id']}")
     plan = _save_plan(doc, {"title": str(title), "steps": new_steps, "rev": old.get("rev", 0)})
+    # last_rollback non viene copiato: modificare il piano disattiva il ripristino
     return _plan_view(doc, plan)
 
 
@@ -1480,6 +1482,7 @@ def set_step_status(id, status, objects=None, note=None):
     if plan is None:
         raise ValueError("nessun piano nel documento: usa update_plan")
     s = _step(plan, id)
+    plan.pop("last_rollback", None)  # cambiare uno stato disattiva il ripristino
     if status == "in_progress" and s.get("session") != SESSION:
         s["session"], s["first_seq"] = SESSION, None
     if status == "planned":
@@ -1566,13 +1569,71 @@ def rollback_to_step(id, force=False):
         doc.undo()
     doc.recompute()
     plan = _load_plan(doc)  # ricaricato: l'undo non tocca i metadati, ma per sicurezza
+    before = [dict(st) for st in plan["steps"][order.index(target["id"]):]]
     reset = []
     for st in plan["steps"][order.index(target["id"]):]:
         if st["status"] != "planned" or st.get("objects"):
             reset.append(st["id"])
         st.update(status="planned", objects=[], session=None, first_seq=None,
                   note="annullato" if st["id"] in reset else st.get("note"))
+    plan["last_rollback"] = {
+        "session": SESSION,
+        "step": target["id"],
+        "undone": undone,                       # [0] = la piu' recente
+        "undo_top": doc.UndoNames[0] if doc.UndoNames else None,
+        "steps_before": before,
+    } if undone else None
+    if not undone:
+        plan.pop("last_rollback", None)
     plan = _save_plan(doc, plan)
     res = _plan_view(doc, plan)
-    res.update(undone=undone, reset_steps=reset, volumes_mm3=_volumes(doc))
+    res.update(undone=undone, reset_steps=reset, volumes_mm3=_volumes(doc),
+               restorable=bool(undone))
+    return res
+
+
+def can_restore(doc=None):
+    """(True, info) se i passi annullati per ultimi si possono ripristinare con Ripeti,
+    altrimenti (False, motivo)."""
+    doc = doc or _doc()
+    plan = _load_plan(doc)
+    lr = (plan or {}).get("last_rollback")
+    if not lr:
+        return False, "nessun annullamento da ripristinare"
+    if lr.get("session") != SESSION:
+        return False, "l'annullamento e' di una sessione precedente di FreeCAD"
+    expected = list(reversed(lr["undone"]))    # la prima da rifare e' l'ultima annullata
+    redo = list(doc.RedoNames)
+    if redo[:len(expected)] != expected:
+        return False, ("la cronologia di Ripeti non corrisponde piu' (il modello e' stato modificato "
+                       "o le operazioni sono gia' state ripetute)")
+    top = doc.UndoNames[0] if doc.UndoNames else None
+    if top != lr.get("undo_top"):
+        return False, "dopo l'annullamento sono state fatte altre operazioni"
+    return True, {"step": lr["step"], "operations": len(expected)}
+
+
+def restore_rolled_back_steps():
+    """Ripristina con Ripeti le operazioni dell'ultimo annullamento e rimette passi,
+    stati e oggetti com'erano. Solo subito dopo l'annullamento."""
+    doc = _doc()
+    ok, info = can_restore(doc)
+    if not ok:
+        raise RuntimeError(f"ripristino non disponibile: {info}")
+    plan = _load_plan(doc)
+    lr = plan.pop("last_rollback")
+    redone = []
+    for _ in range(len(lr["undone"])):
+        redone.append(doc.RedoNames[0])
+        doc.redo()
+    doc.recompute()
+    by_id = {st["id"]: st for st in lr["steps_before"]}
+    for st in plan["steps"]:
+        sid = st["id"]
+        if sid in by_id:
+            st.clear()
+            st.update(by_id[sid])
+    plan = _save_plan(doc, plan)
+    res = _plan_view(doc, plan)
+    res.update(redone=redone, restored_steps=list(by_id), volumes_mm3=_volumes(doc))
     return res

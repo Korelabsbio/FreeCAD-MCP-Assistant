@@ -2,7 +2,8 @@
 
 - si aggiorna da solo (controllo ogni 700 ms della revisione del piano);
 - clic su un passo: seleziona gli oggetti collegati nella vista 3D;
-- menu contestuale: "Annulla da questo passo in poi..." con conferma.
+- menu contestuale: "Annulla da questo passo in poi..." con conferma e
+  "Ripristina i passi annullati" (solo subito dopo un annullamento).
 Il pannello compare in View -> Panels come gli altri pannelli di FreeCAD.
 """
 import FreeCAD as App
@@ -37,8 +38,8 @@ class PlanPanel(QtGui.QWidget):
         self.title.setWordWrap(True)
         layout.addWidget(self.title)
         self.tree = QtGui.QTreeWidget()
-        self.tree.setColumnCount(3)
-        self.tree.setHeaderLabels(["Passo", "Stato", "Oggetti"])
+        self.tree.setColumnCount(1)
+        self.tree.setHeaderHidden(True)
         self.tree.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemClicked.connect(self._select)
@@ -78,27 +79,26 @@ class PlanPanel(QtGui.QWidget):
         items = {}
         for s in view["steps"]:
             icon, text, color = STATUS_LOOK.get(s["status"], ("?", s["status"], "#000000"))
-            item = QtGui.QTreeWidgetItem([f"{icon} {s['id']}  {s['title']}", text,
-                                          ", ".join(s.get("objects", []))])
+            item = QtGui.QTreeWidgetItem([f"{icon} {s['id']}  {s['title']}"])
             item.setData(0, QtCore.Qt.UserRole, s["id"])
-            brush = QtGui.QBrush(QtGui.QColor(color))
-            item.setForeground(0, brush)
-            item.setForeground(1, brush)
-            tip = s.get("note") or ""
+            item.setForeground(0, QtGui.QBrush(QtGui.QColor(color)))
+            tip = [f"Stato: {text}"]
+            if s.get("objects"):
+                tip.append("Oggetti: " + ", ".join(s["objects"]))
             if s.get("missing_objects"):
-                tip += ("\n" if tip else "") + "Oggetti non piu' presenti: " + ", ".join(s["missing_objects"])
-            if tip:
-                for col in range(3):
-                    item.setToolTip(col, tip)
+                tip.append("Oggetti non piu' presenti: " + ", ".join(s["missing_objects"]))
+            if s.get("note"):
+                tip.append("Nota: " + s["note"])
+            item.setToolTip(0, "\n".join(tip))
             parent = items.get(s.get("parent"))
             if parent is not None:
                 parent.addChild(item)
             else:
                 self.tree.addTopLevelItem(item)
             items[s["id"]] = item
+        for it in items.values():
+            it.setExpanded(True)
         self.tree.expandAll()
-        for col in range(3):
-            self.tree.resizeColumnToContents(col)
         c = view["counts"]
         self.summary.setText(f"{c['done']} eseguiti, {c['in_progress']} in corso, "
                              f"{c['planned']} pianificati, {c['error']} in errore")
@@ -138,12 +138,34 @@ class PlanPanel(QtGui.QWidget):
         menu = QtGui.QMenu(self)
         act_sel = menu.addAction("Seleziona gli oggetti del passo")
         act_back = menu.addAction(f"Annulla dal passo {sid} in poi...")
+        act_restore = menu.addAction("Ripristina i passi annullati")
+        try:
+            ok, info = ops.can_restore()
+        except Exception as e:
+            ok, info = False, str(e)
+        act_restore.setEnabled(bool(ok))
+        act_restore.setToolTip(info if not ok else f"rifa {info['operations']} operazioni")
+        menu.setToolTipsVisible(True)
         run = getattr(menu, "exec", None) or menu.exec_  # PySide6 / PySide2
         chosen = run(self.tree.viewport().mapToGlobal(pos))
         if chosen is act_sel:
             self._select(item)
         elif chosen is act_back:
             self._rollback(sid)
+        elif chosen is act_restore:
+            self._restore()
+
+    def _restore(self):
+        box = QtGui.QMessageBox
+        try:
+            res = ops.restore_rolled_back_steps()
+        except Exception as e:
+            box.warning(self, "Piano ClaudeCAD", str(e))
+            self.refresh(force=True)
+            return
+        App.Console.PrintMessage(f"ClaudeCAD: ripristinate {len(res['redone'])} operazioni "
+                                 f"(passi {', '.join(res['restored_steps'])})\n")
+        self.refresh(force=True)
 
     def _rollback(self, sid):
         box = QtGui.QMessageBox

@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -56,10 +56,21 @@ def _check_version():
     except xmlrpc.client.Fault:
         addon = "precedente alla 0.2.0"
     if addon != VERSION:
+        def key(v):
+            try:
+                return tuple(int(x) for x in str(v).split("."))
+            except ValueError:
+                return (0,)
+        if key(addon) > key(VERSION):
+            fix = ("Il componente vecchio e' il SERVER MCP: chiudi l'app Claude con Quit "
+                   "(icona nell'area di notifica), chiudi eventuali processi python "
+                   "claudecad_mcp.py rimasti attivi, riapri l'app e usa una chat nuova.")
+        else:
+            fix = ("Il componente vecchio e' l'ADDON in FreeCAD: chiudi e riapri FreeCAD "
+                   "(carica l'addon solo all'avvio).")
         return {"ok": False, "error": (
-            f"FreeCAD ha caricato l'addon ClaudeCAD {addon}, ma il server MCP e' {VERSION}. "
-            "FreeCAD carica l'addon solo all'avvio: chiudi e riapri FreeCAD, poi riprova. "
-            "Nessuna modifica e' stata fatta al modello.")}
+            f"Versioni diverse: addon ClaudeCAD in FreeCAD {addon}, server MCP {VERSION}. "
+            f"{fix} Nessuna modifica e' stata fatta al modello.")}
     _version_ok = True
     return None
 
@@ -94,8 +105,14 @@ def _out(res):
 
 @mcp.tool()
 def version() -> str:
-    """Versione di addon e FreeCAD, cartella di lavoro dove si puo' salvare/esportare."""
-    return _out(_call("version"))
+    """Versioni di server MCP, addon e FreeCAD; cartella di lavoro dove si puo'
+    salvare/esportare. Le versioni di server e addon devono coincidere."""
+    res = _call("version")
+    if isinstance(res, dict):
+        res["server"] = VERSION
+        if res.get("addon") and res["addon"] != VERSION:
+            res["warning"] = "server e addon hanno versioni diverse: vedi il messaggio di errore degli altri strumenti"
+    return _out(res)
 
 
 @mcp.tool()
@@ -444,6 +461,14 @@ def rollback_to_step(id: str, force: bool = False) -> str:
     frattempo ci sono modifiche manuali (force=true per annullarle comunque) o se la
     cronologia di undo non basta. Usalo solo su richiesta dell'utente."""
     return _out(_call("rollback_to_step", id, force))
+
+
+@mcp.tool()
+def restore_rolled_back_steps() -> str:
+    """Ripristina (con Ripeti) le operazioni annullate dall'ultimo rollback_to_step e
+    rimette passi, stati e oggetti com'erano. Funziona solo subito dopo l'annullamento:
+    se nel frattempo il modello o il piano sono cambiati viene rifiutato."""
+    return _out(_call("restore_rolled_back_steps"))
 
 
 def main():

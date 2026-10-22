@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.5.2** (fase 3: piano). Fasi 1, 2 e 4 verificate su FreeCAD 1.1.3.
+Versione **0.5.3**. Fasi 1–4 verificate su FreeCAD 1.1.3 (test automatici e prova in chat).
 
 ## Contenuto
 
@@ -19,7 +19,7 @@ Versione **0.5.2** (fase 3: piano). Fasi 1, 2 e 4 verificate su FreeCAD 1.1.3.
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (39)
+## Strumenti (40)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -31,7 +31,7 @@ Versione **0.5.2** (fase 3: piano). Fasi 1, 2 e 4 verificate su FreeCAD 1.1.3.
 | Pattern | `linear_pattern`, `polar_pattern`, `mirror` |
 | File | `save_document`, `export` (STEP, STL) |
 | Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters` |
-| Piano | `update_plan`, `set_step_status`, `get_plan`, `rollback_to_step` |
+| Piano | `update_plan`, `set_step_status`, `get_plan`, `rollback_to_step`, `restore_rolled_back_steps` |
 | Altro | `undo`, `screenshot` |
 
 Ogni operazione che modifica il documento è una transazione: un solo
@@ -69,9 +69,10 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
 
 - Il piano sta nei metadati del documento (`Meta["ClaudeCAD.plan"]`, JSON) e si
   salva nel `.FCStd`. L'undo di FreeCAD non lo modifica.
-- Pannello **Piano ClaudeCAD** (*View → Panels*): albero dei passi con stato
-  (○ pianificato, ⟳ in corso, ✔ eseguito, ✖ errore, – saltato), oggetti collegati,
-  note come tooltip. Compare da solo quando il documento ha un piano.
+- Pannello **Piano ClaudeCAD** (*View → Panels*): albero dei passi con simbolo e
+  colore di stato (○ pianificato, ⟳ in corso, ✔ eseguito, ✖ errore, – saltato);
+  stato, oggetti collegati e note nel suggerimento al passaggio del mouse.
+  Compare da solo quando il documento ha un piano.
 - Clic su un passo: seleziona gli oggetti nella vista 3D.
 - Menu contestuale **Annulla dal passo N in poi…** (con conferma): annulla le
   operazioni dall'avvio di quel passo. Le operazioni di Claude sono numerate
@@ -81,12 +82,22 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
   quella operazione non è più nella cronologia (documento riaperto, sessione
   precedente di FreeCAD, limite di undo).
 - Un passo si può annullare solo se è stato messo `in_progress` prima di eseguirlo.
+- Menu contestuale **Ripristina i passi annullati**: subito dopo un annullamento
+  rifà le operazioni con *Ripeti* e rimette passi, stati e oggetti com'erano.
+  È disattivato (con il motivo nel suggerimento) se dopo l'annullamento il
+  modello o il piano sono cambiati e la cronologia di *Ripeti* non corrisponde più.
+  Da chat: `restore_rolled_back_steps`.
 
 ## Controllo di versione
 
 Alla prima chiamata il server MCP verifica che FreeCAD abbia caricato l'addon
-della sua stessa versione. Se no, ogni strumento risponde «riavvia FreeCAD»
-senza toccare il modello.
+della sua stessa versione. Se no, ogni strumento si ferma senza toccare il
+modello e indica quale componente è vecchio:
+- **addon vecchio** → chiudere e riaprire FreeCAD;
+- **server vecchio** → chiudere l'app Claude con *Quit*, chiudere i server
+  `claudecad` rimasti attivi (vedi *Aggiornamento*), aprire una chat nuova.
+
+`version` riporta entrambe le versioni (`addon` e `server`).
 
 ## Regole di scrittura su disco
 
@@ -116,9 +127,15 @@ Gli aggiornamenti arrivano come file `claude-cad.bundle`:
    git log --oneline -3
    ```
 3. Esegui i test automatici (sezione seguente).
-4. Riapri FreeCAD, poi l'app Claude. In chat: *"usa lo strumento version di claudecad"*
-   deve riportare la versione attesa.
-5. Se usi GitHub: `git push`.
+4. Chiudi i server `claudecad` eventualmente rimasti attivi. L'app avvia un
+   server per sessione e una sessione già aperta continua a usare il suo,
+   anche se il file è stato aggiornato:
+   ```powershell
+   Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object CommandLine -like '*claudecad*' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+   ```
+5. Riapri FreeCAD, poi l'app Claude, e apri una **chat nuova**. In chat:
+   *"usa lo strumento version di claudecad"*: `addon` e `server` devono coincidere.
+6. Se usi GitHub: `git push`.
 
 La junction in `...\FreeCAD\v1-1\Mod\ClaudeCAD` punta a questa cartella:
 FreeCAD vede subito i file aggiornati. Il venv del server MCP va reinstallato
@@ -132,7 +149,7 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`115/115 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 15 fase 3).
+`122/122 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3).
 Il pannello grafico non è coperto: va provato a mano.
 
 ## Installazione da zero
