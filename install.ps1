@@ -58,6 +58,13 @@ function Fail([string]$t) { Write-Host "   XX  $t" -ForegroundColor Red; exit 1 
 function Act([string]$desc, [scriptblock]$action) {
     if ($DryRun) { Info "[prova] $desc" } else { Info $desc; & $action }
 }
+function Run-Native([string]$exe, [object[]]$argv) {
+    # Esegue un programma esterno e restituisce $true solo se e' partito ed e' uscito con 0.
+    # ($LASTEXITCODE da solo non basta: un comando inesistente non lo aggiorna.)
+    $global:LASTEXITCODE = 0
+    & $exe @argv | Out-Host
+    return ($? -and $LASTEXITCODE -eq 0)
+}
 function Same-Path([string]$a, [string]$b) {
     return ([IO.Path]::GetFullPath($a).TrimEnd('\') -ieq [IO.Path]::GetFullPath($b).TrimEnd('\'))
 }
@@ -173,18 +180,20 @@ if (-not $Uninstall) {
     if (Test-Path $VenvPy) { Ok "venv presente" }
     else {
         Act "creo il venv in $McpDir\.venv" {
-            $exe = $SysPy[0]; $rest = @($SysPy | Select-Object -Skip 1)
-            & $exe @rest -m venv (Join-Path $McpDir ".venv")
-            if ($LASTEXITCODE -ne 0) { Fail "creazione del venv non riuscita" }
+            $rest = @($SysPy | Select-Object -Skip 1)
+            if (-not (Run-Native $SysPy[0] ($rest + @("-m", "venv", (Join-Path $McpDir ".venv"))))) {
+                Fail "creazione del venv non riuscita"
+            }
         }
     }
     Act "installo/aggiorno il pacchetto del server (pip install -e)" {
-        & $VenvPy -m pip install --disable-pip-version-check -q -e $McpDir
-        if ($LASTEXITCODE -ne 0) { Fail "pip install non riuscito (con Python 3.14 prova un venv con py -3.13)" }
+        if (-not (Run-Native $VenvPy @("-m", "pip", "install", "--disable-pip-version-check", "-q", "-e", $McpDir))) {
+            Fail "pip install non riuscito (con Python 3.14 prova un venv con py -3.13)"
+        }
     }
     if (-not $DryRun) {
-        & $VenvPy -c "import mcp" 2>$null
-        if ($LASTEXITCODE -eq 0) { Ok "SDK mcp importabile" } else { Fail "il pacchetto mcp non si importa nel venv" }
+        if (Run-Native $VenvPy @("-c", "import mcp")) { Ok "SDK mcp importabile" }
+        else { Fail "il pacchetto mcp non si importa nel venv" }
     }
 
     # -------------------------------------------------------------- 5. cartella di lavoro
@@ -216,17 +225,18 @@ if (-not $SkipDesktop) {
         Warn "l'app Claude e' aperta: chiudila con Quit (icona nell'area di notifica) e rilancia l'installer. Configurazione non modificata"
         $targets = @()
     }
-    $toolPy = if (Test-Path $VenvPy) { @($VenvPy) } else { $SysPy }
+    # @( ... ) attorno all'if: un elenco di un solo elemento restituito da un if viene
+    # "srotolato" in stringa, e $toolPy[0] diventerebbe il primo carattere del percorso
+    $toolPy = @(if (Test-Path $VenvPy) { $VenvPy } else { $SysPy })
     if (-not $toolPy -and $targets.Count -gt 0) {
         Warn "nessun Python disponibile per modificare la configurazione dell'app: passo saltato"
         $targets = @()
     }
     foreach ($cfg in $targets) {
-        $exe = $toolPy[0]; $rest = @($toolPy | Select-Object -Skip 1)
-        $cmdArgs = if ($Uninstall) { @($ConfigTool, "remove", $cfg) } else { @($ConfigTool, "add", $cfg, $VenvPy, $Server) }
+        $rest = @($toolPy | Select-Object -Skip 1)
+        $cmdArgs = @(if ($Uninstall) { $ConfigTool, "remove", $cfg } else { $ConfigTool, "add", $cfg, $VenvPy, $Server })
         if ($DryRun) { $cmdArgs += "--dry-run" }
-        & $exe @rest @cmdArgs
-        if ($LASTEXITCODE -ne 0) { Warn "modifica di $cfg non riuscita" } else { Ok $cfg }
+        if (Run-Native $toolPy[0] ($rest + $cmdArgs)) { Ok $cfg } else { Warn "modifica di $cfg non riuscita" }
     }
 }
 
@@ -240,8 +250,9 @@ if (-not $SkipClaudeCode) {
         }
         if (-not $Uninstall) {
             Act "registro claudecad (scope user)" {
-                & claude mcp add -s user claudecad '--' $VenvPy $Server
-                if ($LASTEXITCODE -ne 0) { Warn "claude mcp add non riuscito" }
+                if (-not (Run-Native "claude" @("mcp", "add", "-s", "user", "claudecad", "--", $VenvPy, $Server))) {
+                    Warn "claude mcp add non riuscito"
+                }
             }
             if (-not $DryRun) {
                 $list = & claude mcp list 2>&1 | Out-String
@@ -257,6 +268,7 @@ if (-not $Uninstall -and -not $SkipTests) {
     Step "8. Test automatici (FreeCADCmd)"
     if ($DryRun) { Info "[prova] eseguirei tests\run_tests.py" }
     else {
+        $global:LASTEXITCODE = 0
         $res = & $FreeCADCmd (Join-Path $Repo "tests\run_tests.py") 2>&1 | Out-String
         $fails = ($res -split "`n") | Where-Object { $_ -match "^FAIL" }
         $summary = ([regex]::Match($res, "(\d+/\d+ test superati)")).Groups[1].Value
