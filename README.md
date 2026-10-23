@@ -6,7 +6,9 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.5.4**. Fasi 1–4 verificate su FreeCAD 1.1.3 (test automatici e prova in chat).
+Versione **0.6.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+messe in tavola (0.6.0) verificate con i test automatici, con e senza GUI, su FreeCAD 1.1.3 per Linux:
+la prova su Windows è da fare.
 
 ## Contenuto
 
@@ -15,11 +17,12 @@ Versione **0.5.4**. Fasi 1–4 verificate su FreeCAD 1.1.3 (test automatici e pr
 | `addon/ClaudeCAD/InitGui.py` | avvia il server RPC 2 s dopo l'apertura della GUI |
 | `addon/ClaudeCAD/claudecad_rpc.py` | server XML-RPC; ogni chiamata eseguita sul thread principale Qt |
 | `addon/ClaudeCAD/claudecad_ops.py` | operazioni su documento, Sketcher, PartDesign, file, vista, piano |
+| `addon/ClaudeCAD/claudecad_drawing.py` | messe in tavola TechDraw |
 | `addon/ClaudeCAD/claudecad_panel.py` | pannello "Piano ClaudeCAD" (PySide) |
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (46)
+## Strumenti (55)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -33,7 +36,8 @@ Versione **0.5.4**. Fasi 1–4 verificate su FreeCAD 1.1.3 (test automatici e pr
 | File | `save_document`, `export` (STEP, STL) |
 | Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters` |
 | Piano | `update_plan`, `set_step_status`, `get_plan`, `rollback_to_step`, `restore_rolled_back_steps` |
-| Altro | `undo`, `screenshot` |
+| Tavole | `create_drawing`, `set_title_block`, `find_view_edges`, `add_dimension`, `auto_dimension`, `add_section`, `drawing_layout`, `move_dimension`, `export_drawing` (PDF, SVG, DXF) |
+| Altro | `undo`, `screenshot` (anche di una tavola: `view="page"`) |
 
 Ogni operazione che modifica il documento è una transazione: un solo
 *Undo* la annulla per intero.
@@ -112,6 +116,49 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
   facce una contro l'altra; `flip=true` le rende concordi.
 - `check_interference`: volume comune e distanza minima tra due Body.
 
+## Messe in tavola (0.6.0)
+
+- `create_drawing(body, template, views, scale, projection, hidden_lines, isometric)`:
+  pagina con modello ISO 5457 (default `A4_Landscape_ISO5457_minimal`), gruppo di
+  viste (default Front, Top, Right; proiezione europea `First angle`), linee
+  nascoste, vista isometrica opzionale. Compila titolo (etichetta del Body), autore,
+  data e scala e svuota i valori d'esempio del modello.
+- **Impaginazione**: le viste stanno in una griglia (colonne e righe secondo la
+  proiezione) con 22 mm tra le viste per le quote. La scala `auto` è la più grande
+  della serie ISO 5455 (…, 2:1, 1:1, 1:2, 1:5, 1:10, …) che entra nell'area utile:
+  l'area di disegno meno la fascia del cartiglio e delle etichette sopra di esso.
+  Gli ingombri si calcolano dal solido, non dalla vista disegnata.
+- **Autore**: preferenza `Author` dell'addon, altrimenti l'autore impostato in
+  FreeCAD (*Preferenze → Generale → Documento*), altrimenti «Kore Anodos».
+  ```python
+  App.ParamGet("User parameter:BaseApp/Preferences/Mod/ClaudeCAD").SetString("Author", "Nome Cognome")
+  ```
+- `set_title_block`: nomi di comodo (`title`, `author`, `date`, `material`,
+  `drawing_number`, `revision`, `approved_by`, `document_type`, `tolerances`)
+  tradotti nei campi del modello; `fields` per i nomi originali.
+- `find_view_edges`: spigoli `EdgeN` della vista in coordinate 2D non in scala
+  (origine al centro della vista). Gli indici seguono l'ordine di TechDraw:
+  prima gli spigoli visibili, poi i nascosti.
+- `add_dimension` (Distance, DistanceX, DistanceY, Radius, Diameter, Angle) e
+  `auto_dimension` (ingombri, un diametro per misura di foro con «4×»,
+  raggi a richiesta). Il valore restituito è calcolato dalla geometria della vista.
+  Le etichette sono messe fuori dalla vista in file successive; `move_dimension`
+  le sposta.
+- `add_section(view, direction, origin, label)`: sezione con tratteggio, messa
+  nella cella libera accanto alla vista che permette la scala più grande.
+- `drawing_layout(page)`: riquadri e problemi (viste fuori area, sovrapposte o
+  a meno di 11 mm); con `scale` reimpagina e aggiorna il cartiglio. Le quote
+  seguono il modello (`set_parameter`), l'impaginazione no: dopo modifiche agli
+  ingombri va richiamato `drawing_layout(page, "auto")`.
+- `export_drawing`: PDF e SVG richiedono la GUI di FreeCAD; DXF funziona anche
+  da `FreeCADCmd`. Stesse regole di scrittura di `export`.
+- Con la GUI TechDraw calcola le linee nascoste in un thread separato e salta un
+  ricalcolo che arriva mentre il thread lavora (la vista resta, per esempio, con
+  la scala precedente). L'addon aspetta la fine del calcolo e, se la geometria non
+  è coerente con l'ingombro atteso, forza un nuovo ricalcolo.
+- Modelli diversi dagli ISO 5457 (per esempio `A4_Landscape_TD`): il cartiglio
+  non viene riconosciuto e l'impaginazione non lo evita (`create_drawing` lo segnala).
+
 ## Controllo di versione
 
 Alla prima chiamata il server MCP verifica che FreeCAD abbia caricato l'addon
@@ -125,7 +172,7 @@ modello e indica quale componente è vecchio:
 
 ## Regole di scrittura su disco
 
-- `save_document` ed `export` scrivono **solo dentro la cartella di lavoro**,
+- `save_document`, `export` ed `export_drawing` scrivono **solo dentro la cartella di lavoro**,
   di default `C:\dev\cad-progetti`. I percorsi relativi partono da lì; `..`,
   percorsi assoluti esterni e collegamenti verso l'esterno vengono rifiutati.
 - I file esistenti **non vengono sovrascritti** senza `overwrite=true`.
@@ -173,8 +220,9 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`143/143 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi).
-Il pannello grafico non è coperto: va provato a mano.
+`185/185 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
+42 tavole). Senza GUI il PDF non si può esportare: il test verifica che venga
+rifiutato. Il pannello grafico non è coperto: va provato a mano.
 
 ## Installazione e aggiornamento con lo script
 
@@ -225,8 +273,9 @@ Con lo script, l'aggiornamento diventa: `git pull` del bundle, poi `install.ps1`
 
 ## Prossimi passi
 
-- Fase 5: vista a grafo delle dipendenze.
-- Fase 6: pacchetto per Addon Manager.
+- Assiemi veri (vincoli tra corpi).
+- Ruote dentate a evolvente (piano pronto, sospeso).
+- Vista a grafo delle dipendenze; pacchetto per Addon Manager.
 
 ## Regole di lavoro consigliate (Progetto / CLAUDE.md)
 

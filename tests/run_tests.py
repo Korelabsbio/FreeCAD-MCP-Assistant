@@ -28,7 +28,9 @@ results = []
 
 def check(label, cond, detail=""):
     results.append((label, bool(cond), detail))
-    print(f"{'PASS' if cond else 'FAIL'}  {label}" + (f"  [{detail}]" if detail and not cond else ""))
+    line = f"{'PASS' if cond else 'FAIL'}  {label}" + (f"  [{detail}]" if detail and not cond else "")
+    enc = getattr(sys.stdout, "encoding", None) or "ascii"
+    print(line.encode(enc, "backslashreplace").decode(enc))
 
 
 def near(a, b, tol=0.01):
@@ -544,7 +546,12 @@ def ring(body, ro, ri, h, label):
 
 
 def bbox(name):
-    return App.ActiveDocument.getObject(name).Shape.BoundBox
+    """Ingombro esatto: con la GUI la forma ha una triangolazione per la grafica
+    e BoundBox la include (qualche centesimo di mm in piu')."""
+    import Part
+    shape = Part.Shape()
+    shape.importBrepFromString(App.ActiveDocument.getObject(name).Shape.exportBrepToString(), False)
+    return shape.BoundBox
 
 
 def run_assembly():
@@ -629,12 +636,166 @@ def run_assembly():
     check("dopo unlink: posizione di nuovo libera", near(bbox(ru).ZMin, 20))
 
 
+def run_drawing():
+    print("\n--- Messe in tavola (0.6.0)")
+    import datetime
+    o.new_document("TD")
+    body = o.create_body("Piastra")["body"]
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    rect(sk, 0, 0, 120, 60)
+    pad = o.pad(sk, 20, False, False, "Base")["feature"]["name"]
+    o.set_parameter("spessore", 20, "mm", "spessore piastra")
+    o.link_to_parameter(pad, "Length", "spessore")
+    holes = circle_sketch(body, "XY_Plane", [(20, 15), (100, 15), (20, 45), (100, 45)], 3)
+    o.pocket(holes, None, "through_all", False, True, "Fori")
+    big = circle_sketch(body, "XY_Plane", [(60, 30)], 10)
+    o.pocket(big, None, "through_all", False, True, "Foro")
+    check("piastra con 5 fori", near(volume(body), 120 * 60 * 20 - 20 * PI * (4 * 9 + 100), 0.5),
+          volume(body))
+
+    expect_error("vista Front obbligatoria",
+                 lambda: o.create_drawing(body, None, ["Top"]), "ValueError")
+    expect_error("modello inesistente",
+                 lambda: o.create_drawing(body, "A4_inesistente"), "ValueError")
+
+    r = o.create_drawing(body)
+    page = r["page"]
+    views = {v["kind"]: v for v in r["views"]}
+    check("create_drawing: tre viste Front, Top, Right", set(views) == {"Front", "Top", "Right"},
+          list(views))
+    check("scala automatica 1:1 su A4", r["scale"] == "1:1" and r["fits"], r["scale"])
+    check("nessun problema di impaginazione", r["problems"] == [], r["problems"])
+    f = r["fields"]
+    check("cartiglio: titolo, autore, data, scala",
+          f.get("title") == "Piastra" and f.get("creator") and f.get("scale") == "1:1"
+          and f.get("date_of_issue") == datetime.date.today().strftime("%d/%m/%Y"), f)
+    check("cartiglio: valori d'esempio svuotati",
+          f.get("approval_person") == "" and f.get("part_material") == "", f)
+    fb, tb, rb = (views[k]["box"] for k in ("Front", "Top", "Right"))
+    check("proiezione europea: Top sotto Front, Right a sinistra",
+          tb[3] < fb[1] and rb[2] < fb[0], (fb, tb, rb))
+    check("riquadri delle viste con la scala 1:1",
+          near(fb[2] - fb[0], 120) and near(fb[3] - fb[1], 20) and near(tb[3] - tb[1], 60),
+          (fb, tb))
+
+    top, front = views["Top"]["name"], views["Front"]["name"]
+    fe = o.find_view_edges(top)
+    kinds = sorted(e["kind"] for e in fe["edges"])
+    check("find_view_edges: 4 linee e 5 cerchi nella vista dall'alto",
+          kinds.count("line") == 4 and kinds.count("circle") == 5, kinds)
+    dia = sorted(e["diameter"] for e in o.find_view_edges(top, "circle")["edges"])
+    check("diametri dei cerchi 6 (x4) e 20", dia == [6, 6, 6, 6, 20], dia)
+    vert = o.find_view_edges(front, "line", "vertical")["edges"]
+    check("filtro orientamento: spigoli verticali lunghi 20",
+          vert and all(near(e["length"], 20) for e in vert), vert)
+
+    ad = o.auto_dimension(top)["dimensions"]
+    vals = {(d["kind"], d["value"], d.get("count")) for d in ad}
+    check("auto_dimension: ingombri 120 e 60, 4 fori da 6, foro da 20",
+          vals == {("extent X", 120, None), ("extent Y", 60, None),
+                   ("diameter", 6, 4), ("diameter", 20, 1)}, vals)
+    raw = sorted(round(App.ActiveDocument.getObject(d["dimension"]).getRawValue(), 3) for d in ad)
+    check("valori riportati uguali a quelli di TechDraw", raw == [6, 20, 60, 120], raw)
+    txt = App.ActiveDocument.getObject([d for d in ad if d.get("count") == 4][0]["dimension"]).FormatSpec
+    check("quota dei fori uguali con il numero (4x)", txt.startswith("4\u00d7"), ascii(txt))
+
+    dy = o.add_dimension(front, "DistanceY", [vert[0]["id"]])
+    check("add_dimension DistanceY = 20", near(dy["value"], 20), dy)
+    horiz = o.find_view_edges(front, "line", "horizontal")["edges"][0]["id"]
+    dl = o.add_dimension(front, "Distance", [horiz])
+    check("add_dimension Distance su spigolo = 120", near(dl["value"], 120), dl)
+    expect_error("riferimento inesistente", lambda: o.add_dimension(front, "Distance", ["Edge99"]),
+                 "ValueError")
+    expect_error("Diameter su una linea", lambda: o.add_dimension(front, "Diameter", [horiz]),
+                 "ValueError")
+    expect_error("tipo di quota non valido", lambda: o.add_dimension(front, "Lunghezza", [horiz]),
+                 "ValueError")
+
+    o.set_parameter("spessore", 25, "mm", None)
+    App.ActiveDocument.recompute()
+    v25 = o.find_view_edges(front, "line", "vertical")["edges"]
+    check("vista aggiornata dal parametro (spessore 25)",
+          v25 and all(near(e["length"], 25) for e in v25), v25)
+    if not App.GuiUp:  # con la GUI il valore della quota si aggiorna in modo asincrono
+        d25 = App.ActiveDocument.getObject(dy["dimension"]).getRawValue()
+        check("quota aggiornata dal parametro (spessore 25)", near(d25, 25), d25)
+
+    sec = o.add_section(top, "up", None, "A")
+    check("add_section: sezione valida con geometria",
+          sec["valid"] and len(App.ActiveDocument.getObject(sec["section"]).getVisibleEdges()) > 0, sec)
+    sv = {v["name"]: v for v in sec["views"]}
+    tcell, scell = sv[top]["cell"], sv[sec["section"]]["cell"]
+    check("sezione accanto alla vista di base", abs(tcell[0] - scell[0]) + abs(tcell[1] - scell[1]) == 1,
+          (tcell, scell))
+    check("dopo la sezione nessun problema di impaginazione", sec["problems"] == [], sec["problems"])
+    so = App.ActiveDocument.getObject(sec["section"])
+    grp = App.ActiveDocument.getObject(r["group"])
+    check("sezione con la scala delle altre viste", near(so.Scale, grp.Scale), (so.Scale, grp.Scale))
+
+    lay = o.drawing_layout(page, "1:5")
+    check("drawing_layout 1:5: scala e cartiglio aggiornati",
+          lay["scale"] == "1:5" and App.ActiveDocument.getObject(page).Template.EditableTexts["scale"] == "1:5",
+          lay["scale"])
+    lay = o.drawing_layout(page, "auto")
+    check("drawing_layout auto: di nuovo la scala automatica", lay["scale"] == sec["scale"],
+          (lay["scale"], sec["scale"]))
+    lay = o.drawing_layout(page, "5:1")
+    check("scala troppo grande: problemi segnalati", not lay["fits"] and lay["problems"], lay["problems"])
+    o.drawing_layout(page, "auto")
+
+    tb_ = o.set_title_block(page, None, None, None, "S235JR", "CC-001")["fields"]
+    check("set_title_block: materiale e numero", tb_["part_material"] == "S235JR"
+          and tb_["drawing_number"] == "CC-001", tb_)
+    expect_error("campo del cartiglio inesistente",
+                 lambda: o.set_title_block(page, None, None, None, None, None, None, None, None,
+                                           None, {"colore": "rosso"}), "ValueError")
+
+    md = o.move_dimension(dy["dimension"], 5, -3)
+    o.undo(1)
+    back = App.ActiveDocument.getObject(dy["dimension"])
+    check("move_dimension annullabile con undo",
+          near(back.X.Value, md["x"] - 5) and near(back.Y.Value, md["y"] + 3), (back.X, md))
+
+    ex = o.export_drawing(page, "tavole/piastra.dxf")
+    check("export DXF", ex["bytes"] > 1000 and os.path.exists(ex["path"]), ex)
+    expect_error("DXF esistente senza overwrite",
+                 lambda: o.export_drawing(page, "tavole/piastra.dxf"), "FileExistsError")
+    expect_error("export fuori dalla cartella di lavoro",
+                 lambda: o.export_drawing(page, os.path.join(tempfile.gettempdir(), "x.dxf"), True),
+                 "PermissionError")
+    if not App.GuiUp:
+        expect_error("PDF senza GUI rifiutato",
+                     lambda: o.export_drawing(page, "tavole/piastra.pdf"), "RuntimeError")
+    else:  # solo con la GUI (prova manuale)
+        pdf = o.export_drawing(page, "tavole/piastra.pdf")
+        check("export PDF (GUI)", pdf["bytes"] > 10000, pdf)
+        shot = o.screenshot("page", page, 1200)
+        check("screenshot della tavola (GUI)", len(shot.get("png_base64", "")) > 10000)
+
+    st = o.get_state()
+    check("get_state con tavole nel documento", st.get("ok", True) is not False, str(st)[:200])
+    r3 = o.create_drawing(body, "A3_Landscape_ISO5457_minimal", ["Front", "Top", "Right"], "auto",
+                          "Third angle", False, True, "Tavola terzo diedro")
+    v3 = {v["kind"]: v for v in r3["views"]}
+    fb, tb, rb = (v3[k]["box"] for k in ("Front", "Top", "Right"))
+    check("terzo diedro: Top sopra Front, Right a destra", tb[1] > fb[3] and rb[0] > fb[2],
+          (fb, tb, rb))
+    check("vista isometrica presente e senza problemi",
+          "Isometric" in v3 and r3["problems"] == [], r3["problems"])
+    check("A3: scala piu' grande dell'A4", r3["scale"] in ("2:1", "1:1") and r3["fits"], r3["scale"])
+    o.undo(1)
+    check("undo di create_drawing elimina la tavola",
+          App.ActiveDocument.getObject(r3["page"]) is None
+          and App.ActiveDocument.getObject(page) is not None)
+
+
 try:
     run()
     run_params()
     run_features()
     run_plan()
     run_assembly()
+    run_drawing()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

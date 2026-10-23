@@ -1,0 +1,992 @@
+"""Messe in tavola TechDraw (0.6.0).
+
+Viste in un gruppo di proiezioni (DrawProjGroup) con distribuzione manuale:
+la scala e le posizioni le calcola questo modulo a partire dagli ingombri del
+solido, cosi' il risultato non dipende dal calcolo delle linee nascoste, che con
+la GUI di FreeCAD gira in un thread separato.
+
+Coordinate delle viste: 2D, non in scala, origine al centro della vista, y verso
+l'alto. Coordinate della pagina: mm, origine in basso a sinistra, y verso l'alto.
+"""
+import datetime
+import json
+import math
+import os
+import re
+import time
+
+import FreeCAD as App
+
+
+class _Ops:
+    """Accesso pigro a claudecad_ops (che importa questo modulo alla fine)."""
+
+    def __getattr__(self, name):
+        import claudecad_ops
+        return getattr(claudecad_ops, name)
+
+
+o = _Ops()
+
+TEMPLATE_DIR = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates", "ISO")
+DEFAULT_TEMPLATE = "A4_Landscape_ISO5457_minimal"
+DEFAULT_AUTHOR = "Kore Anodos"
+ISO_SCALES = (50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001)  # ISO 5455
+PROJECTIONS = ("First angle", "Third angle")
+VIEW_NAMES = ("Front", "Top", "Right", "Left", "Bottom", "Rear")
+GAP = 22.0      # mm di pagina tra le viste (spazio per due file di quote)
+MARGIN = 8.0    # mm tra le viste e il bordo dell'area utile
+DIM_STEP = 7.0  # mm tra file di quote parallele
+DIM_FIRST = 8.0
+DIM_TYPES = ("Distance", "DistanceX", "DistanceY", "Radius", "Diameter", "Angle")
+SECTION_DIRS = ("right", "left", "up", "down")
+META = "ClaudeCAD.drawing."
+
+# cella (colonna, riga) di ogni vista; riga positiva = in alto
+CELLS = {
+    "First angle": {"Front": (0, 0), "Top": (0, -1), "Bottom": (0, 1), "Right": (-1, 0),
+                    "Left": (1, 0), "Rear": (2, 0)},
+    "Third angle": {"Front": (0, 0), "Top": (0, 1), "Bottom": (0, -1), "Right": (1, 0),
+                    "Left": (-1, 0), "Rear": (2, 0)},
+}
+ISO_CELLS = ((1, 1), (1, -1), (-1, 1), (-1, -1), (1, 0), (2, 0), (2, 1), (2, -1), (-2, 0))
+
+# nomi dei campi del cartiglio: chiave di comodo -> nomi possibili nei modelli
+FIELD_ALIASES = {
+    "title": ("title",),
+    "author": ("creator", "created_by", "author", "author_name", "drawn_by"),
+    "date": ("date_of_issue", "issue_date", "date", "fc-date"),
+    "scale": ("scale", "fc-sc"),
+    "material": ("part_material", "material"),
+    "drawing_number": ("drawing_number", "fc-dn", "number"),
+    "revision": ("revision_index", "revision"),
+    "approved_by": ("approval_person", "approved_by"),
+    "document_type": ("document_type",),
+    "tolerances": ("general_tolerances",),
+    "sheet": ("sheet_number", "sheet"),
+    "language": ("language_code",),
+}
+# campi con valori d'esempio nei modelli ISO, svuotati alla creazione
+EXAMPLE_FIELDS = ("approval_person", "part_material", "drawing_number", "revision_index",
+                  "legal_owner_1", "legal_owner_2", "legal_owner_3", "legal_owner_4",
+                  "supplementary_title_1", "supplementary_title_2", "responsible_department",
+                  "document_status")
+
+
+# ---------------------------------------------------------------- utilita'
+
+def _gui_up():
+    return bool(getattr(App, "GuiUp", False))
+
+
+def _wait_views(views, timeout=30.0):
+    """Con la GUI le linee nascoste si calcolano in un thread (QtConcurrent):
+    aspetta che il pool di thread sia fermo e che ogni vista abbia geometria."""
+    if not _gui_up():
+        return True
+    from PySide import QtCore, QtGui
+    pool = QtCore.QThreadPool.globalInstance()
+    t0 = time.time()
+    quiet = 0
+    while time.time() - t0 < timeout:
+        QtGui.QApplication.processEvents()
+        busy = pool.activeThreadCount() > 0
+        empty = any(len(v.getVisibleEdges()) == 0 for v in views
+                    if v.TypeId != "TechDraw::DrawViewSection" or v.isValid())
+        quiet = 0 if (busy or empty) else quiet + 1
+        if quiet >= 3 and time.time() - t0 > 0.1:
+            return True
+        time.sleep(0.03)
+    return False
+
+
+def _refresh_views(views):
+    """Con la GUI, un ricalcolo che arriva mentre il thread delle linee nascoste
+    lavora ancora viene saltato e la vista resta con la geometria precedente
+    (per esempio con la scala vecchia). Dopo l'attesa si forza un ricalcolo."""
+    if not _gui_up():
+        return True
+    _wait_views(views)
+    for v in views:
+        v.touch()
+    o._doc().recompute()
+    return _wait_views(views)
+
+
+def _ensure_fresh(v):
+    ready = _wait_views([v])
+    if _gui_up() and _stale(v):
+        ready = _refresh_views([v])
+    return ready
+
+
+def _stale(v):
+    """Geometria non coerente con l'ingombro atteso (tipicamente scala vecchia)."""
+    try:
+        ext = _extent(v, 0)
+        w, _ = _view_size(v)
+    except Exception:
+        return False
+    return w > 1e-6 and ext / w > 1.02
+
+
+def _page(name):
+    p = o._obj(name)
+    if p.TypeId != "TechDraw::DrawPage":
+        raise ValueError(f"{name} non e' una pagina TechDraw")
+    return p
+
+
+def _view(name):
+    v = o._obj(name)
+    if not v.isDerivedFrom("TechDraw::DrawViewPart"):
+        raise ValueError(f"{name} non e' una vista di un solido")
+    return v
+
+
+def _page_of(v):
+    for x in v.InList:
+        if x.TypeId == "TechDraw::DrawPage":
+            return x
+        if x.TypeId == "TechDraw::DrawProjGroup":
+            return _page_of(x)
+    raise RuntimeError(f"{v.Name} non e' su una pagina")
+
+
+def _load(doc, page):
+    raw = doc.Meta.get(META + page.Name)
+    if not raw:
+        raise ValueError(f"{page.Name} non e' stata creata con create_drawing")
+    return json.loads(raw)
+
+
+def _save(doc, page, spec):
+    meta = dict(doc.Meta)
+    meta[META + page.Name] = json.dumps(spec)
+    doc.Meta = meta
+
+
+def _scale_text(s):
+    if s >= 1:
+        return f"{s:g}:1"
+    return f"1:{1 / s:g}"
+
+
+def _parse_scale(text):
+    if text in (None, "", "auto"):
+        return None
+    if isinstance(text, (int, float)):
+        return float(text)
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)\s*$", str(text))
+    if not m:
+        raise ValueError(f"scala '{text}' non valida: usa 'auto' o la forma '1:2'")
+    return float(m.group(1)) / float(m.group(2))
+
+
+def _template_path(name):
+    if os.path.isabs(name) and os.path.exists(name):
+        return name
+    base = name if name.lower().endswith(".svg") else name + ".svg"
+    path = os.path.join(TEMPLATE_DIR, base)
+    if not os.path.exists(path):
+        avail = sorted(f[:-4] for f in os.listdir(TEMPLATE_DIR) if f.endswith(".svg"))
+        raise ValueError(f"modello '{name}' non trovato. Disponibili: {', '.join(avail)}")
+    return path
+
+
+def _template_frames(path):
+    """Area di disegno e cartiglio dal file SVG (coordinate SVG: y verso il basso)."""
+    txt = open(path, encoding="utf-8").read()
+    vb = re.search(r'viewBox="([\d.\s-]+)"', txt)
+    w, h = (float(x) for x in vb.group(1).split()[2:4])
+
+    def rect(rid):
+        m = re.search(r'<rect[^>]*id="%s"[^>]*>' % rid, txt)
+        if not m:
+            return None
+        tag = m.group(0)
+        return [float(re.search(r'\b%s="([\d.]+)"' % k, tag).group(1))
+                for k in ("x", "y", "width", "height")]
+
+    frame = rect("drawing_space_frame") or [20.0, 10.0, w - 30.0, h - 20.0]
+    title = rect("title_block_frame")
+    if title:
+        # i modelli ISO hanno etichette e simbolo di proiezione sopra il cartiglio:
+        # la zona riservata parte dal testo piu' alto della meta' inferiore del foglio
+        low = []
+        for tag in re.findall(r'<text\b[^>]*>', txt):
+            mx = re.search(r'\bx="([\d.]+)"', tag)
+            my = re.search(r'\by="([\d.]+)"', tag)
+            if not (mx and my):
+                continue
+            x, y = float(mx.group(1)), float(my.group(1))
+            if title[0] - 1 <= x <= title[0] + title[2] and frame[1] + frame[3] / 2 < y < title[1]:
+                low.append(y)
+        if low:
+            top = min(low) - 6.0
+            title = [title[0], top, title[2], title[1] + title[3] - top]
+    return w, h, frame, title
+
+
+def _usable_area(path):
+    """Rettangolo utile in coordinate di pagina (x0, y0, x1, y1): l'area di disegno
+    senza la fascia orizzontale occupata dal cartiglio."""
+    w, h, (fx, fy, fw, fh), title = _template_frames(path)
+    x0, x1 = fx + MARGIN, fx + fw - MARGIN
+    y_top = h - fy - MARGIN
+    y_bot = h - (fy + fh) + MARGIN
+    if title:
+        y_bot = max(y_bot, h - title[1] + MARGIN)
+    return x0, y_bot, x1, y_top
+
+
+def _vec(v):
+    return App.Vector(float(v[0]), float(v[1]), float(v[2]))
+
+
+def _size(shape, direction, xdir):
+    """Ingombro 2D non in scala di un solido visto lungo direction."""
+    d = App.Vector(direction).normalize()
+    x = App.Vector(xdir).normalize()
+    up = d.cross(x).normalize()
+    bb = shape.BoundBox
+    xs, ys = [], []
+    for cx in (bb.XMin, bb.XMax):
+        for cy in (bb.YMin, bb.YMax):
+            for cz in (bb.ZMin, bb.ZMax):
+                p = App.Vector(cx, cy, cz)
+                xs.append(p.dot(x))
+                ys.append(p.dot(up))
+    return max(xs) - min(xs), max(ys) - min(ys)
+
+
+def _source_shape(v):
+    shapes = [s.Shape for s in v.Source if hasattr(s, "Shape") and not s.Shape.isNull()]
+    if not shapes:
+        raise ValueError(f"{v.Name}: sorgente senza solido")
+    if len(shapes) == 1:
+        return shapes[0]
+    import Part
+    return Part.makeCompound(shapes)
+
+
+def _view_size(v):
+    return _size(_source_shape(v), v.Direction, v.XDirection)
+
+
+# ---------------------------------------------------------------- impaginazione
+
+def _grid(doc, page, cells, scale=None):
+    """Scala e centri di colonne e righe per un insieme di celle {vista: (c, r)}."""
+    path = page.Template.Template
+    x0, y0, x1, y1 = _usable_area(path)
+    sizes = {name: _view_size(doc.getObject(name)) for name in cells}
+    cols = sorted({c for c, r in cells.values()})
+    rows = sorted({r for c, r in cells.values()}, reverse=True)
+    colw = {c: max(sizes[n][0] for n, (cc, r) in cells.items() if cc == c) for c in cols}
+    rowh = {r: max(sizes[n][1] for n, (c, rr) in cells.items() if rr == r) for r in rows}
+
+    def extent(s):
+        return (s * sum(colw.values()) + GAP * (len(cols) - 1),
+                s * sum(rowh.values()) + GAP * (len(rows) - 1))
+
+    avail_w, avail_h = x1 - x0, y1 - y0
+    if scale is None:
+        fits = [s for s in ISO_SCALES
+                if extent(s)[0] <= avail_w and extent(s)[1] <= avail_h]
+        s = fits[0] if fits else ISO_SCALES[-1]
+    else:
+        s = scale
+    tw, th = extent(s)
+    fit = tw <= avail_w + 1e-6 and th <= avail_h + 1e-6
+    # centri di colonne e righe, blocco centrato nell'area utile
+    cx, x = {}, x0 + (avail_w - tw) / 2
+    for c in cols:
+        cx[c] = x + s * colw[c] / 2
+        x += s * colw[c] + GAP
+    cy, y = {}, y1 - (avail_h - th) / 2
+    for r in rows:
+        cy[r] = y - s * rowh[r] / 2
+        y -= s * rowh[r] + GAP
+    return s, fit, cx, cy
+
+
+def _best_cell(doc, page, spec, name, candidates):
+    """Tra le celle libere candidate sceglie quella che permette la scala piu'
+    grande; a parita' vale l'ordine dei candidati."""
+    used = {tuple(c) for c in spec["cells"].values()}
+    best = None
+    for cell in candidates:
+        if tuple(cell) in used:
+            continue
+        cells = {n: tuple(c) for n, c in spec["cells"].items()}
+        cells[name] = tuple(cell)
+        s, fit, _, _ = _grid(doc, page, cells, spec.get("scale_fixed"))
+        key = (fit, s)
+        if best is None or key > best[0]:
+            best = (key, tuple(cell))
+    return list(best[1])
+
+
+def _layout(doc, page, spec, scale=None):
+    """Sceglie la scala (la piu' grande della serie ISO 5455 che entra) e mette
+    ogni vista nella sua cella. Restituisce (scala, entra)."""
+    cells = {name: tuple(c) for name, c in spec["cells"].items()}
+    views = {name: doc.getObject(name) for name in cells}
+    s, fit, cx, cy = _grid(doc, page, cells, scale)
+    group = doc.getObject(spec["group"])
+    group.AutoDistribute = False
+    group.ScaleType = "Custom"
+    group.Scale = s
+    front = cells[spec["front"]]
+    gx, gy = cx[front[0]], cy[front[1]]
+    group.X, group.Y = gx, gy
+    for name, (c, r) in cells.items():
+        v = views[name]
+        if v in group.Views:
+            v.X, v.Y = cx[c] - gx, cy[r] - gy
+        else:
+            v.ScaleType = "Custom"
+            v.Scale = s
+            v.X, v.Y = cx[c], cy[r]
+    spec["scale"] = s
+    return s, fit
+
+
+def _view_boxes(doc, spec):
+    """Rettangolo di ogni vista sulla pagina (x0, y0, x1, y1)."""
+    group = doc.getObject(spec["group"])
+    out = {}
+    for name in spec["cells"]:
+        v = doc.getObject(name)
+        w, h = _view_size(v)
+        s = spec["scale"]
+        if v in group.Views:
+            x, y = group.X.Value + v.X.Value, group.Y.Value + v.Y.Value
+        else:
+            x, y = v.X.Value, v.Y.Value
+        out[name] = (x - s * w / 2, y - s * h / 2, x + s * w / 2, y + s * h / 2)
+    return out
+
+
+def _kind(v):
+    if v.TypeId == "TechDraw::DrawViewSection":
+        return "Section"
+    if v.TypeId == "TechDraw::DrawProjGroupItem":
+        return v.Type
+    return "Isometric" if v.Name.startswith("Isometric") else "View"
+
+
+def _layout_report(doc, page, spec):
+    x0, y0, x1, y1 = _usable_area(page.Template.Template)
+    boxes = _view_boxes(doc, spec)
+    problems = []
+    for n, (a, b, c, d) in boxes.items():
+        if a < x0 - 0.5 or b < y0 - 0.5 or c > x1 + 0.5 or d > y1 + 0.5:
+            problems.append(f"{doc.getObject(n).Label}: fuori dall'area utile")
+    names = list(boxes)
+    for i, n in enumerate(names):
+        for m in names[i + 1:]:
+            p, q = boxes[n], boxes[m]
+            if p[0] < q[2] and q[0] < p[2] and p[1] < q[3] and q[1] < p[3]:
+                problems.append(f"{doc.getObject(n).Label} e {doc.getObject(m).Label} si sovrappongono")
+                continue
+            gx = max(q[0] - p[2], p[0] - q[2])
+            gy = max(q[1] - p[3], p[1] - q[3])
+            if max(gx, gy) < GAP / 2:
+                problems.append(f"{doc.getObject(n).Label} e {doc.getObject(m).Label}: "
+                                f"distanza {max(gx, gy):.1f} mm, poco spazio per le quote "
+                                "(usa drawing_layout con scale='auto')")
+    return {
+        "scale": _scale_text(spec["scale"]),
+        "usable_area": [o._r(x) for x in (x0, y0, x1, y1)],
+        "views": [{"name": n, "label": doc.getObject(n).Label, "kind": _kind(doc.getObject(n)),
+                   "cell": spec["cells"][n], "box": [o._r(x) for x in boxes[n]]} for n in names],
+        "problems": problems,
+    }
+
+
+# ---------------------------------------------------------------- cartiglio
+
+def _author():
+    a = App.ParamGet(o.PARAM_PATH).GetString("Author", "")
+    if not a:
+        a = App.ParamGet("User parameter:BaseApp/Preferences/Document").GetString("prefAuthor", "")
+    return a or DEFAULT_AUTHOR
+
+
+def _field_key(texts, key):
+    if key in texts:
+        return key
+    for alias in FIELD_ALIASES.get(key, ()):
+        if alias in texts:
+            return alias
+    return None
+
+
+def _set_fields(template, values):
+    texts = dict(template.EditableTexts)
+    unknown = []
+    for key, val in values.items():
+        if val is None:
+            continue
+        k = _field_key(texts, key)
+        if k is None:
+            unknown.append(key)
+            continue
+        texts[k] = str(val)
+    if unknown:
+        raise ValueError(f"campi non presenti nel modello: {', '.join(unknown)}. "
+                         f"Disponibili: {', '.join(sorted(texts))}")
+    template.EditableTexts = texts
+    return texts
+
+
+# ---------------------------------------------------------------- strumenti
+
+def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto",
+                   projection="First angle", hidden_lines=True, isometric=False, label=None):
+    import TechDraw  # noqa: F401  (registra i tipi TechDraw)
+    template = template or DEFAULT_TEMPLATE
+    projection = projection or "First angle"
+    views = list(views or ["Front", "Top", "Right"])
+    bad = [v for v in views if v not in VIEW_NAMES]
+    if bad:
+        raise ValueError(f"viste non valide: {bad}. Ammesse: {', '.join(VIEW_NAMES)}")
+    if "Front" not in views:
+        raise ValueError("la vista Front e' obbligatoria: e' il riferimento del gruppo")
+    if projection not in PROJECTIONS:
+        raise ValueError(f"projection: usa {' o '.join(PROJECTIONS)}")
+    tpath = _template_path(template)
+    fixed = _parse_scale(scale)
+    src = o._default_body(body)
+    if src.Shape.isNull() or not src.Shape.Solids:
+        raise ValueError(f"{src.Name} non ha un solido")
+
+    def op(doc):
+        page = doc.addObject("TechDraw::DrawPage", "Page")
+        page.Label = label or f"Tavola {src.Label}"
+        tpl = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
+        tpl.Template = tpath
+        page.Template = tpl
+        group = doc.addObject("TechDraw::DrawProjGroup", "ProjGroup")
+        page.addView(group)
+        group.Source = [src]
+        group.ProjectionType = projection
+        group.AutoDistribute = False
+        cells = {}
+        front = None
+        for name in ["Front"] + [v for v in views if v != "Front"]:
+            item = group.addProjection(name)
+            item.HardHidden = bool(hidden_lines)
+            cells[item.Name] = list(CELLS[projection][name])
+            if name == "Front":
+                front = item.Name
+        if isometric:
+            iso = doc.addObject("TechDraw::DrawViewPart", "Isometric")
+            iso.Source = [src]
+            iso.Direction = App.Vector(1, -1, 1)
+            iso.XDirection = App.Vector(1, 1, 0)
+            iso.HardHidden = False
+            iso.ScaleType = "Custom"
+            page.addView(iso)
+            iso.Label = "Isometrica"
+        spec = {"group": group.Name, "front": front, "body": src.Name, "cells": cells,
+                "projection": projection, "dims": {}, "scale_fixed": fixed}
+        if isometric:
+            cells[iso.Name] = _best_cell(doc, page, spec, iso.Name, ISO_CELLS)
+        s, fit = _layout(doc, page, spec, fixed)  # prima del ricalcolo: scala definitiva
+        _save(doc, page, spec)
+        doc.recompute()
+        texts = dict(tpl.EditableTexts)
+        for k in EXAMPLE_FIELDS:
+            if k in texts:
+                texts[k] = ""
+        tpl.EditableTexts = texts
+        _set_fields(tpl, {k: v for k, v in {
+            "title": src.Label, "author": _author(),
+            "date": datetime.date.today().strftime("%d/%m/%Y"), "scale": _scale_text(s),
+            "language": "IT", "sheet": "1 / 1"}.items() if _field_key(texts, k)})
+        doc.recompute()
+        return page, spec, fit
+
+    page, spec, fit = o._transaction("Tavola", op)
+    doc = o._doc()
+    views_ok = _refresh_views([doc.getObject(n) for n in spec["cells"]])
+    if _gui_up():
+        try:
+            page.ViewObject.doubleClicked()  # apre la pagina nella GUI
+        except Exception:
+            pass
+    report = _layout_report(doc, page, spec)
+    if _template_frames(tpath)[3] is None and not re.search(r"blank|notitleblock", tpath):
+        report["warning"] = ("cartiglio non riconosciuto in questo modello: l'impaginazione "
+                             "non lo evita; preferisci i modelli ISO5457")
+    return {"ok": True, "page": page.Name, "template": page.Template.Name,
+            "group": spec["group"], "fits": fit, "geometry_ready": views_ok,
+            "fields": dict(page.Template.EditableTexts), **report}
+
+
+def set_title_block(page, title=None, author=None, date=None, material=None,
+                    drawing_number=None, revision=None, approved_by=None,
+                    document_type=None, tolerances=None, fields=None):
+    p = _page(page)
+    values = {"title": title, "author": author, "date": date, "material": material,
+              "drawing_number": drawing_number, "revision": revision,
+              "approved_by": approved_by, "document_type": document_type,
+              "tolerances": tolerances}
+    values.update(fields or {})
+
+    def op(doc):
+        texts = _set_fields(p.Template, values)
+        doc.recompute()
+        return texts
+
+    texts = o._transaction("Cartiglio", op)
+    return {"ok": True, "page": p.Name, "fields": texts}
+
+
+def _edge_info(i, e, visible):
+    c = e.Curve
+    kind = type(c).__name__
+    info = {"id": f"Edge{i}", "visible": visible, "length": o._r(e.Length)}
+    pts = [p.Point for p in e.Vertexes]
+    if kind in ("Line", "LineSegment"):
+        a, b = pts[0], pts[-1]
+        info["kind"] = "line"
+        info["p1"], info["p2"] = o._xy(a), o._xy(b)
+        dx, dy = abs(b.x - a.x), abs(b.y - a.y)
+        info["orientation"] = ("horizontal" if dy < 1e-6 else "vertical" if dx < 1e-6
+                               else "oblique")
+    elif kind == "Circle":
+        closed = len(pts) < 2 or (pts[0] - pts[-1]).Length < 1e-6
+        info["kind"] = "circle" if closed else "arc"
+        info["center"] = o._xy(c.Center)
+        info["radius"] = o._r(c.Radius)
+        info["diameter"] = o._r(2 * c.Radius)
+        if not closed:
+            info["p1"], info["p2"] = o._xy(pts[0]), o._xy(pts[-1])
+    else:
+        info["kind"] = "other"
+        if pts:
+            info["p1"], info["p2"] = o._xy(pts[0]), o._xy(pts[-1])
+    return info
+
+
+def _view_edges(v, include_hidden=False):
+    nvis = len(v.getVisibleEdges())
+    nhid = len(v.getHiddenEdges()) if include_hidden else 0
+    out = []
+    for i in range(nvis + nhid):
+        try:
+            e = v.getEdgeByIndex(i)
+        except Exception:
+            break
+        out.append((e, _edge_info(i, e, i < nvis)))
+    return out
+
+
+def find_view_edges(view, kind=None, orientation=None, min_length=None, radius=None,
+                    include_hidden=False, include_vertices=False):
+    """Spigoli di una vista in coordinate 2D non in scala (origine al centro della
+    vista, y in alto): non sono le coordinate del modello."""
+    v = _view(view)
+    ready = _ensure_fresh(v)
+    found = []
+    for e, info in _view_edges(v, include_hidden):
+        if kind and info["kind"] != kind:
+            continue
+        if orientation and info.get("orientation") != orientation:
+            continue
+        if min_length is not None and info["length"] < float(min_length) - 1e-6:
+            continue
+        if radius is not None and abs(info.get("radius", -1) - float(radius)) > 1e-3:
+            continue
+        found.append(info)
+    result = {"ok": True, "view": v.Name, "label": v.Label, "scale": o._r(v.getScale()),
+              "geometry_ready": ready, "count": len(found), "edges": found}
+    if include_vertices:
+        verts, i = [], 0
+        while True:
+            try:
+                p = v.getVertexByIndex(i).Point
+            except Exception:
+                break
+            verts.append({"id": f"Vertex{i}", "p": o._xy(p)})
+            i += 1
+        result["vertices"] = verts
+    return result
+
+
+def _ref_point(v, ref):
+    if ref.startswith("Edge"):
+        e = v.getEdgeByIndex(int(ref[4:]))
+        if type(e.Curve).__name__ == "Circle":
+            return e.Curve.Center, e
+        return (e.Vertexes[0].Point + e.Vertexes[-1].Point) * 0.5, e
+    if ref.startswith("Vertex"):
+        return v.getVertexByIndex(int(ref[6:])).Point, None
+    raise ValueError(f"riferimento '{ref}' non valido: usa EdgeN o VertexN")
+
+
+def _place_dimension(doc, page, spec, v, d, dtype, refs):
+    """Quote lineari fuori dalla vista, in file successive; diametri e raggi in
+    diagonale rispetto al centro del cerchio."""
+    s = v.getScale()
+    w, h = _view_size(v)
+    pts = [_ref_point(v, r) for r in refs]
+    mid = pts[0][0] if len(pts) == 1 else (pts[0][0] + pts[1][0]) * 0.5
+    counters = spec.setdefault("dims", {}).setdefault(v.Name, {})
+    if dtype in ("Radius", "Diameter", "Angle"):
+        # etichette dei cerchi in una fascia sotto la vista, spostate a destra del
+        # centro perche' la linea di richiamo sia obliqua
+        k = counters.get("bottom", 0)
+        counters["bottom"] = k + 1
+        e = pts[0][1]
+        r = e.Curve.Radius if e is not None and hasattr(e.Curve, "Radius") else 0.0
+        d.X = s * (mid.x + r) + 6.0
+        d.Y = -(s * h / 2 + DIM_FIRST + 5.0 + DIM_STEP * k)  # testo inclinato: piu' spazio
+        return
+    horizontal = dtype == "DistanceX"
+    if dtype == "Distance":
+        if len(pts) == 2:
+            a, b = pts[0][0], pts[1][0]
+        else:
+            e = pts[0][1]
+            a, b = e.Vertexes[0].Point, e.Vertexes[-1].Point
+        horizontal = abs(b.x - a.x) >= abs(b.y - a.y)
+    if horizontal:
+        side = "top" if mid.y >= 0 else "bottom"
+        k = counters.get(side, 0)
+        counters[side] = k + 1
+        y = s * h / 2 + DIM_FIRST + DIM_STEP * k
+        d.X, d.Y = s * mid.x, y if side == "top" else -y
+    else:
+        side = "right" if mid.x >= 0 else "left"
+        k = counters.get(side, 0)
+        counters[side] = k + 1
+        x = s * w / 2 + DIM_FIRST + DIM_STEP * k
+        d.X, d.Y = (x if side == "right" else -x), s * mid.y
+
+
+def move_dimension(dimension, dx=0.0, dy=0.0):
+    """Sposta l'etichetta di una quota di (dx, dy) mm sulla pagina."""
+    d = o._obj(dimension)
+    if not d.isDerivedFrom("TechDraw::DrawViewDimension"):
+        raise ValueError(f"{dimension} non e' una quota")
+
+    def op(doc):
+        d.X = d.X.Value + float(dx)
+        d.Y = d.Y.Value + float(dy)
+        doc.recompute()
+
+    o._transaction("Sposta quota", op)
+    return {"ok": True, "dimension": d.Name, "x": o._r(d.X.Value), "y": o._r(d.Y.Value)}
+
+
+def _new_dimension(doc, page, spec, v, dtype, refs):
+    d = doc.addObject("TechDraw::DrawViewDimension", "Dimension")
+    d.Type = dtype
+    d.MeasureType = "Projected"
+    d.References2D = [(v, r) for r in refs]
+    page.addView(d)
+    _place_dimension(doc, page, spec, v, d, dtype, refs)
+    return d
+
+
+def add_dimension(view, type, refs, label=None):
+    if type not in DIM_TYPES:
+        raise ValueError(f"tipo di quota '{type}' non valido: usa {', '.join(DIM_TYPES)}")
+    if isinstance(refs, str):
+        refs = [refs]
+    refs = list(refs)
+    if not 1 <= len(refs) <= 2:
+        raise ValueError("refs: uno o due riferimenti (EdgeN o VertexN)")
+    v = _view(view)
+    page = _page_of(v)
+    _ensure_fresh(v)
+    n_edges = len(v.getVisibleEdges()) + len(v.getHiddenEdges())
+    for r in refs:
+        if r.startswith("Edge") and not (r[4:].isdigit() and int(r[4:]) < n_edges):
+            raise ValueError(f"{r} non esiste nella vista {v.Label}: usa find_view_edges")
+    if type in ("Radius", "Diameter"):
+        if len(refs) != 1 or not refs[0].startswith("Edge") or \
+                type_name(v.getEdgeByIndex(int(refs[0][4:]))) != "Circle":
+            raise ValueError(f"{type} richiede un solo spigolo circolare")
+
+    def op(doc):
+        spec = _load(doc, page)
+        d = _new_dimension(doc, page, spec, v, type, refs)
+        if label:
+            d.Label = label
+        _save(doc, page, spec)
+        doc.recompute()
+        return d
+
+    d = o._transaction("Quota", op)
+    value = _measure(v, type, refs)
+    result = {"ok": True, "dimension": d.Name, "view": v.Name, "type": type,
+              "refs": refs, "value": o._r(value)}
+    if type in ("Distance", "DistanceX", "DistanceY") and abs(value) < 1e-6:
+        result["warning"] = "valore nullo: i riferimenti non hanno distanza in questa direzione"
+    return result
+
+
+def _measure(v, dtype, refs):
+    """Valore della quota calcolato dalla geometria della vista (non in scala).
+    Con la GUI getRawValue() puo' restituire per qualche istante un valore
+    calcolato sulla geometria precedente: questo calcolo non ne dipende."""
+    if dtype in ("Radius", "Diameter"):
+        r = v.getEdgeByIndex(int(refs[0][4:])).Curve.Radius
+        return r if dtype == "Radius" else 2 * r
+    if dtype == "Angle":
+        e1, e2 = (v.getEdgeByIndex(int(r[4:])) for r in refs)
+        d1 = e1.Vertexes[-1].Point - e1.Vertexes[0].Point
+        d2 = e2.Vertexes[-1].Point - e2.Vertexes[0].Point
+        return math.degrees(d1.getAngle(d2))
+    if len(refs) == 1:
+        e = v.getEdgeByIndex(int(refs[0][4:]))
+        a, b = e.Vertexes[0].Point, e.Vertexes[-1].Point
+    else:
+        a, b = (_ref_point(v, r)[0] for r in refs)
+    if dtype == "DistanceX":
+        return abs(b.x - a.x)
+    if dtype == "DistanceY":
+        return abs(b.y - a.y)
+    return (b - a).Length
+
+
+def _extent(v, direction):
+    xs, ys = [], []
+    for i in range(len(v.getVisibleEdges())):
+        bb = v.getEdgeByIndex(i).BoundBox
+        xs += [bb.XMin, bb.XMax]
+        ys += [bb.YMin, bb.YMax]
+    return (max(xs) - min(xs)) if direction == 0 else (max(ys) - min(ys))
+
+
+def type_name(e):
+    return type(e.Curve).__name__
+
+
+def _outermost(v, ids):
+    """Tra cerchi uguali, quello piu' lontano dal centro della vista."""
+    return max(ids, key=lambda i: v.getEdgeByIndex(int(i[4:])).Curve.Center.Length)
+
+
+def auto_dimension(view, arcs=False):
+    """Ingombri orizzontale e verticale; un diametro per ogni misura di foro
+    (con il numero di fori); con arcs=True anche un raggio per ogni misura di arco."""
+    import TechDraw
+    v = _view(view)
+    page = _page_of(v)
+    _ensure_fresh(v)
+    edges = _view_edges(v)
+    circles, arcs_by_r = {}, {}
+    for e, info in edges:
+        if info["kind"] == "circle":
+            circles.setdefault(info["diameter"], []).append(info["id"])
+        elif info["kind"] == "arc":
+            arcs_by_r.setdefault(info["radius"], []).append(info["id"])
+
+    def op(doc):
+        spec = _load(doc, page)
+        made = []
+        for direction, dtype in ((0, "DistanceX"), (1, "DistanceY")):
+            d = TechDraw.makeExtentDim(v, [], direction)
+            if d is None:
+                continue
+            if d not in page.Views:
+                page.addView(d)
+            # ingombro: sempre fuori dalla vista, lato alto / sinistro
+            s = v.getScale()
+            w, h = _view_size(v)
+            counters = spec.setdefault("dims", {}).setdefault(v.Name, {})
+            side = "top" if direction == 0 else "left"
+            k = counters.get(side, 0)
+            counters[side] = k + 1
+            off = DIM_FIRST + DIM_STEP * k
+            if direction == 0:
+                d.X, d.Y = 0.0, s * h / 2 + off
+            else:
+                d.X, d.Y = -(s * w / 2 + off), 0.0
+            made.append((d, "extent " + ("X" if direction == 0 else "Y"), None,
+                         _extent(v, direction)))
+        for dia, ids in sorted(circles.items()):
+            d = _new_dimension(doc, page, spec, v, "Diameter", [_outermost(v, ids)])
+            if len(ids) > 1:
+                d.FormatSpec = f"{len(ids)}× " + d.FormatSpec
+            made.append((d, "diameter", len(ids), dia))
+        if arcs:
+            for r, ids in sorted(arcs_by_r.items()):
+                d = _new_dimension(doc, page, spec, v, "Radius", [_outermost(v, ids)])
+                if len(ids) > 1:
+                    d.FormatSpec = f"{len(ids)}× " + d.FormatSpec
+                made.append((d, "radius", len(ids), r))
+        _save(doc, page, spec)
+        doc.recompute()
+        return made
+
+    made = o._transaction("Quote automatiche", op)
+    return {"ok": True, "view": v.Name,
+            "dimensions": [{"dimension": d.Name, "kind": k, "value": o._r(val),
+                            **({"count": n} if n else {})} for d, k, n, val in made]}
+
+
+def add_section(view, direction="right", origin=None, label="A"):
+    """Sezione della vista: il piano di taglio passa per origin (coordinate del
+    modello; di default il centro del solido) ed e' perpendicolare all'asse
+    orizzontale (right/left) o verticale (up/down) della vista; direction e' il
+    verso in cui si guarda."""
+    import TechDraw  # noqa: F401
+    direction = direction or "right"
+    label = label or "A"
+    if direction not in SECTION_DIRS:
+        raise ValueError(f"direction: usa {', '.join(SECTION_DIRS)}")
+    base = _view(view)
+    page = _page_of(base)
+    doc = o._doc()
+    spec = _load(doc, page)
+    shape = _source_shape(base)
+    org = _vec(origin) if origin is not None else shape.BoundBox.Center
+    d = App.Vector(base.Direction).normalize()
+    x = App.Vector(base.XDirection).normalize()
+    up = d.cross(x).normalize()
+    normal, xdir = {"right": (-x, d), "left": (x, -d),
+                    "up": (-up, x), "down": (up, x)}[direction]
+
+    def op(doc):
+        spec = _load(doc, page)
+        bc, br = spec["cells"][base.Name]
+        candidates = [(bc + k, br) for k in (1, 2, 3, 4)] + [(bc - k, br) for k in (1, 2, 3)] + \
+            [(bc, br - k) for k in (1, 2, 3)] + [(bc, br + k) for k in (1, 2, 3)]
+        sec = doc.addObject("TechDraw::DrawViewSection", "Section")
+        sec.Source = base.Source
+        sec.BaseView = base
+        sec.SectionNormal = normal
+        sec.Direction = normal
+        sec.XDirection = xdir
+        sec.SectionOrigin = org
+        sec.SectionSymbol = label
+        sec.ScaleType = "Custom"
+        sec.Scale = base.getScale()
+        page.addView(sec)
+        sec.Label = f"Sezione {label}-{label}"
+        doc.recompute()
+        spec["cells"][sec.Name] = _best_cell(doc, page, spec, sec.Name, candidates)
+        s, fit = _layout(doc, page, spec, spec.get("scale_fixed"))
+        _save(doc, page, spec)
+        _update_scale_field(page, s)
+        doc.recompute()
+        return sec, spec, fit
+
+    sec, spec, fit = o._transaction("Sezione", op)
+    ready = _refresh_views([doc.getObject(n) for n in spec["cells"]])
+    return {"ok": True, "section": sec.Name, "label": sec.Label, "base": base.Name,
+            "origin": [o._r(c) for c in org], "normal": [o._r(c) for c in normal],
+            "valid": bool(sec.isValid()), "geometry_ready": ready, "fits": fit,
+            **_layout_report(doc, page, spec)}
+
+
+def _update_scale_field(page, s):
+    texts = dict(page.Template.EditableTexts)
+    k = _field_key(texts, "scale")
+    if k:
+        texts[k] = _scale_text(s)
+        page.Template.EditableTexts = texts
+
+
+def drawing_layout(page, scale=None):
+    """Senza scale: descrive l'impaginazione e i problemi (viste fuori area o
+    sovrapposte). Con scale ('auto' o '1:2'): reimpagina con quella scala."""
+    p = _page(page)
+    doc = o._doc()
+    spec = _load(doc, p)
+    if scale is None:
+        return {"ok": True, "page": p.Name, **_layout_report(doc, p, spec)}
+    fixed = _parse_scale(scale)
+
+    def op(doc):
+        sp = _load(doc, p)
+        sp["scale_fixed"] = fixed
+        s, fit = _layout(doc, p, sp, fixed)
+        sp["dims"] = sp.get("dims", {})
+        _save(doc, p, sp)
+        _update_scale_field(p, s)
+        doc.recompute()
+        return sp, fit
+
+    spec, fit = o._transaction("Impaginazione", op)
+    _refresh_views([doc.getObject(n) for n in spec["cells"]])
+    return {"ok": True, "page": p.Name, "fits": fit, **_layout_report(doc, p, spec)}
+
+
+def export_drawing(page, path, overwrite=False):
+    """PDF e SVG richiedono la GUI di FreeCAD; DXF funziona anche senza."""
+    import TechDraw
+    p = _page(page)
+    target = o._target_path(path, (".pdf", ".svg", ".dxf"), bool(overwrite))
+    doc = o._doc()
+    spec = _load(doc, p)
+    ext = os.path.splitext(target)[1].lower()
+    if ext == ".dxf":
+        TechDraw.writeDXFPage(p, target)
+    else:
+        if not _gui_up():
+            raise RuntimeError("PDF e SVG richiedono la GUI di FreeCAD; senza GUI usa .dxf")
+        import TechDrawGui
+        _open_page(p)
+        _wait_views([doc.getObject(n) for n in spec["cells"]])
+        if ext == ".pdf":
+            TechDrawGui.exportPageAsPdf(p, target)
+        else:
+            TechDrawGui.exportPageAsSvg(p, target)
+    if not os.path.exists(target) or os.path.getsize(target) == 0:
+        raise RuntimeError(f"esportazione fallita: {target} non scritto")
+    return {"ok": True, "page": p.Name, "path": target, "bytes": os.path.getsize(target)}
+
+
+def _open_page(p):
+    from PySide import QtGui
+    try:
+        p.ViewObject.doubleClicked()
+    except Exception:
+        pass
+    for _ in range(10):
+        QtGui.QApplication.processEvents()
+
+
+def page_screenshot(page, width=1400):
+    """Immagine PNG della pagina (richiede la GUI)."""
+    if not _gui_up():
+        raise RuntimeError("lo screenshot della tavola richiede la GUI di FreeCAD")
+    import base64
+    import tempfile
+    import TechDrawGui
+    from PySide import QtCore, QtGui
+    p = _page(page)
+    doc = o._doc()
+    spec = _load(doc, p)
+    _open_page(p)
+    _wait_views([doc.getObject(n) for n in spec["cells"]])
+    scene = TechDrawGui.getSceneForPage(p)
+    w_mm, h_mm = p.Template.Width.Value, p.Template.Height.Value
+    width = int(width)
+    height = int(round(width * h_mm / w_mm))
+    img = QtGui.QImage(width, height, QtGui.QImage.Format_RGB32)
+    img.fill(QtGui.QColor("white"))
+    painter = QtGui.QPainter(img)
+    painter.setRenderHint(QtGui.QPainter.Antialiasing)
+    k = 10.0  # unita' della scena per mm (Rez::guiX)
+    scene.render(painter, QtCore.QRectF(0, 0, width, height),
+                 QtCore.QRectF(0, -h_mm * k, w_mm * k, h_mm * k))
+    painter.end()
+    fd, tmp = tempfile.mkstemp(suffix=".png", prefix="claudecad_page_")
+    os.close(fd)
+    try:
+        img.save(tmp)
+        with open(tmp, "rb") as fh:
+            data = base64.b64encode(fh.read()).decode("ascii")
+    finally:
+        os.remove(tmp)
+    return {"ok": True, "png_base64": data}

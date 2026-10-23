@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.5.4"
+VERSION = "0.6.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -37,8 +37,15 @@ mcp = _Server(
         "6) dopo ogni feature controlla l'esito e fai uno screenshot. "
         "Pocket asporta nel verso opposto alla normale dello sketch: se il materiale "
         "e' dall'altra parte usa reversed=true, oppure symmetric=true. "
-        "save_document ed export scrivono solo nella cartella di lavoro e non "
-        "sovrascrivono senza overwrite=true: chiedi all'utente prima di usarlo."
+        "save_document, export ed export_drawing scrivono solo nella cartella di lavoro "
+        "e non sovrascrivono senza overwrite=true: chiedi all'utente prima di usarlo. "
+        "Messe in tavola: create_drawing (proiezione europea 'First angle' salvo richiesta "
+        "diversa) compila titolo, autore, data e scala; il resto del cartiglio con "
+        "set_title_block. Per quotare: auto_dimension per ingombri e fori, poi "
+        "find_view_edges e add_dimension per le quote mirate. Dopo le quote e dopo ogni "
+        "set_parameter che cambia gli ingombri controlla drawing_layout (problems) e fai "
+        "screenshot(view='page', target=pagina): se le quote si sovrappongono usa "
+        "move_dimension, se le viste sono strette drawing_layout con scale='auto'."
     ),
 )
 
@@ -276,7 +283,8 @@ def export(path: str, objects: list[str] | None = None, overwrite: bool = False,
 def screenshot(view: str = "isometric", target: str | None = None,
                width: int = 800, height: int = 600):
     """Immagine della vista 3D. view: isometric, front, top, right, sketch
-    (per 'sketch' indicare target = nome dello sketch)."""
+    (per 'sketch' indicare target = nome dello sketch), page (immagine di una tavola
+    TechDraw: target = nome della pagina; conta solo width)."""
     res = _call("screenshot", view, target, width, height)
     if not res.get("ok"):
         return _out(res)
@@ -534,6 +542,101 @@ def align_bodies(moving_body: str, moving_ref: str, fixed_body: str, fixed_ref: 
 def check_interference(body_a: str, body_b: str) -> str:
     """Volume in comune tra due Body (0 se non si compenetrano) e distanza minima."""
     return _out(_call("check_interference", body_a, body_b))
+
+
+# ------------------------------------------------------------ messe in tavola
+
+@mcp.tool()
+def create_drawing(body: str | None = None, template: str = "A4_Landscape_ISO5457_minimal",
+                   views: list[str] | None = None, scale: str = "auto",
+                   projection: str = "First angle", hidden_lines: bool = True,
+                   isometric: bool = False, label: str | None = None) -> str:
+    """Crea una tavola TechDraw del Body con un gruppo di viste.
+    views: sottoinsieme di Front, Top, Right, Left, Bottom, Rear (Front obbligatoria;
+    default Front, Top, Right). projection: "First angle" (europea) o "Third angle".
+    scale: "auto" (la piu' grande della serie ISO 5455 che entra) oppure "1:2", "2:1"...
+    template: nome di un modello in Templates/ISO (es. A3_Landscape_ISO5457_minimal,
+    A4_Portrait_ISO5457_minimal, ..._advanced). Compila titolo (etichetta del Body),
+    autore, data, scala. Restituisce pagina, viste (nome, etichetta, riquadro sulla
+    pagina in mm), scala, campi del cartiglio e problemi di impaginazione."""
+    return _out(_call("create_drawing", body, template, views, scale, projection,
+                      hidden_lines, isometric, label))
+
+
+@mcp.tool()
+def set_title_block(page: str, title: str | None = None, author: str | None = None,
+                    date: str | None = None, material: str | None = None,
+                    drawing_number: str | None = None, revision: str | None = None,
+                    approved_by: str | None = None, document_type: str | None = None,
+                    tolerances: str | None = None, fields: dict | None = None) -> str:
+    """Compila il cartiglio. I nomi di comodo sono tradotti nei campi del modello;
+    fields accetta i nomi originali dei campi (es. {"legal_owner_1": "..."}).
+    Restituisce tutti i campi disponibili con il loro valore."""
+    return _out(_call("set_title_block", page, title, author, date, material,
+                      drawing_number, revision, approved_by, document_type, tolerances,
+                      fields))
+
+
+@mcp.tool()
+def find_view_edges(view: str, kind: str | None = None, orientation: str | None = None,
+                    min_length: float | None = None, radius: float | None = None,
+                    include_hidden: bool = False, include_vertices: bool = False) -> str:
+    """Spigoli di una vista (EdgeN) con tipo (line, circle, arc), lunghezza, estremi,
+    orientamento (horizontal, vertical, oblique), centro e diametro dei cerchi.
+    Coordinate 2D della vista, non in scala, origine al centro della vista, y in
+    alto: NON sono coordinate del modello. include_vertices aggiunge i VertexN."""
+    return _out(_call("find_view_edges", view, kind, orientation, min_length, radius,
+                      include_hidden, include_vertices))
+
+
+@mcp.tool()
+def add_dimension(view: str, type: str, refs: list[str], label: str | None = None) -> str:
+    """Aggiunge una quota alla vista. type: Distance, DistanceX, DistanceY, Radius,
+    Diameter, Angle. refs: uno o due riferimenti da find_view_edges, es. ["Edge3"]
+    (lunghezza dello spigolo), ["Vertex0", "Vertex5"] (distanza tra punti),
+    ["Edge1", "Edge4"] (tra spigoli paralleli o angolo). Restituisce il valore
+    misurato (mm o gradi): verificalo con la misura attesa."""
+    return _out(_call("add_dimension", view, type, refs, label))
+
+
+@mcp.tool()
+def auto_dimension(view: str, arcs: bool = False) -> str:
+    """Quote automatiche: ingombri orizzontale e verticale, un diametro per ogni
+    misura di foro (con il numero di fori uguali); con arcs=true anche un raggio
+    per ogni misura di raccordo."""
+    return _out(_call("auto_dimension", view, arcs))
+
+
+@mcp.tool()
+def add_section(view: str, direction: str = "right", origin: list[float] | None = None,
+                label: str = "A") -> str:
+    """Sezione di una vista. Il piano di taglio passa per origin (coordinate del
+    modello in mm; default il centro del solido) ed e' perpendicolare all'asse
+    orizzontale della vista (direction right/left) o verticale (up/down); direction
+    e' il verso di osservazione. La sezione viene messa accanto alla vista e la
+    tavola reimpaginata (la scala puo' cambiare)."""
+    return _out(_call("add_section", view, direction, origin, label))
+
+
+@mcp.tool()
+def drawing_layout(page: str, scale: str | None = None) -> str:
+    """Senza scale: riquadro di ogni vista e problemi (viste fuori dall'area utile,
+    sovrapposte o troppo vicine per le quote). Con scale ("auto" o "1:2"):
+    reimpagina la tavola con quella scala e aggiorna il cartiglio."""
+    return _out(_call("drawing_layout", page, scale))
+
+
+@mcp.tool()
+def move_dimension(dimension: str, dx: float = 0.0, dy: float = 0.0) -> str:
+    """Sposta l'etichetta di una quota di dx, dy mm sulla pagina (y verso l'alto)."""
+    return _out(_call("move_dimension", dimension, dx, dy))
+
+
+@mcp.tool()
+def export_drawing(page: str, path: str, overwrite: bool = False) -> str:
+    """Esporta la tavola in PDF (.pdf), SVG (.svg) o DXF (.dxf) secondo l'estensione.
+    path relativo alla cartella di lavoro; non sovrascrive senza overwrite=true."""
+    return _out(_call("export_drawing", page, path, overwrite))
 
 
 def main():

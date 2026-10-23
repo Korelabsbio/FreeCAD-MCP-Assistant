@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.5.4"
+VERSION = "0.6.0"
 
 EXPORTED = [
     "version",
@@ -70,6 +70,15 @@ EXPORTED = [
     "find_faces",
     "align_bodies",
     "check_interference",
+    "create_drawing",
+    "set_title_block",
+    "find_view_edges",
+    "add_dimension",
+    "auto_dimension",
+    "add_section",
+    "drawing_layout",
+    "move_dimension",
+    "export_drawing",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -732,7 +741,12 @@ def export(path, objects=None, overwrite=False, stl_tolerance_mm=0.05):
 # ---------------------------------------------------------------- vista
 
 def screenshot(view="isometric", target=None, width=800, height=600):
-    """view: isometric|front|top|right|sketch. Richiede la GUI."""
+    """view: isometric|front|top|right|sketch|page. Richiede la GUI.
+    view='page': target = nome della pagina TechDraw."""
+    if view == "page":
+        if not target:
+            raise ValueError("view='page' richiede target = nome della pagina")
+        return page_screenshot(target, width)
     import FreeCADGui as Gui
     gdoc = Gui.ActiveDocument
     if gdoc is None:
@@ -1920,3 +1934,10 @@ def check_interference(body_a, body_b):
         if x.Shape.isNull() or not x.Shape.Solids:
             raise ValueError(f"{x.Name} non ha un solido")
     return dict({"ok": True, "body_a": a.Name, "body_b": b.Name}, **_interference(a, b))
+
+
+# ---------------------------------------------------------------- messe in tavola
+
+from claudecad_drawing import (  # noqa: E402,F401
+    add_dimension, add_section, auto_dimension, create_drawing, drawing_layout,
+    export_drawing, find_view_edges, move_dimension, page_screenshot, set_title_block)

@@ -23,6 +23,11 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   sketch usa promote_to_parameters e collega le lunghezze delle feature con
   link_to_parameter. Per cambiare una misura usa set_parameter.
 - Dopo ogni feature controlla "ok" e il volume, poi fai uno screenshot.
+- Messe in tavola: proiezione europea (First angle) salvo richiesta diversa;
+  cartiglio compilato (titolo, materiale, numero disegno: chiedili se mancano).
+  Dopo le quote controlla drawing_layout e fai screenshot con view="page";
+  se le quote si sovrappongono usa move_dimension. Dopo un set_parameter che
+  cambia gli ingombri richiama drawing_layout con scale="auto".
 - In caso di errore fermati, riporta l'errore e proponi la correzione;
   non riprovare a caso.
 - Rispondi in italiano, in modo conciso.
