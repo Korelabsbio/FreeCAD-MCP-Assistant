@@ -201,6 +201,12 @@ powershell -ExecutionPolicy Bypass -File C:\dev\claude-cad\install.ps1
 
 Il file `claude_desktop_config.json` viene modificato da `tools/claude_config.py`
 (Python): conserva tutte le preferenze dell'app e salva un backup `.bak-…`.
+Il file viene cercato in `%LOCALAPPDATA%\Claude-Data\claude_<id>\` (versioni
+recenti dell'app), poi in `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\`
+e in `%APPDATA%\Claude\`. Se ne esistono più di uno si usa il più recente e gli
+altri vengono segnalati. Lo script non crea mai il file: se non lo trova, aprire
+l'app, *Settings → Developer → Edit Config*, e rilanciare l'installer. La cartella
+aperta da *Edit Config* è quella che l'app usa davvero.
 Le regole di lavoro di riferimento sono in `docs/REGOLE_LAVORO.md`; lo script le
 copia in `REGOLE_CLAUDECAD.md` nella cartella di lavoro e crea `CLAUDE.md` solo
 se non esiste (un `CLAUDE.md` personalizzato non viene sovrascritto).

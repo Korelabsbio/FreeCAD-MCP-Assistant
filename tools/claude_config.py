@@ -4,6 +4,8 @@ Uso (chiamato da install.ps1 con il Python dell'ambiente virtuale):
     python claude_config.py add    <config.json> <python.exe> <claudecad_mcp.py> [--dry-run]
     python claude_config.py remove <config.json> [--dry-run]
 
+Il file deve esistere: senza --create non viene mai creato.
+
 Conserva tutto il resto del file (preferenze dell'app) e ne fa una copia
 di backup prima di scrivere. Scrive UTF-8 senza BOM.
 """
@@ -42,11 +44,15 @@ def save(path, data, dry):
 
 def main(argv):
     dry = "--dry-run" in argv
-    args = [a for a in argv if a != "--dry-run"]
+    args = [a for a in argv if a not in ("--dry-run", "--create")]
     if len(args) < 2 or args[0] not in ("add", "remove"):
         print(__doc__)
         return 2
     action, path = args[0], os.path.abspath(args[1])
+    if not os.path.exists(path) and "--create" not in argv:
+        print(f"ERRORE: il file non esiste: {path}. Non lo creo (l'app potrebbe usarne un altro): "
+              "usa Settings > Developer > Edit Config nell'app, oppure --create")
+        return 1
     data = load(path)
     if not isinstance(data, dict):
         print(f"ERRORE: {path} non contiene un oggetto JSON")

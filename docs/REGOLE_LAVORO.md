@@ -23,5 +23,6 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   sketch usa promote_to_parameters e collega le lunghezze delle feature con
   link_to_parameter. Per cambiare una misura usa set_parameter.
 - Dopo ogni feature controlla "ok" e il volume, poi fai uno screenshot.
-- In caso di errore fermati, riporta l'errore e proponi la correzione.
+- In caso di errore fermati, riporta l'errore e proponi la correzione;
+  non riprovare a caso.
 - Rispondi in italiano, in modo conciso.

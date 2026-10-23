@@ -212,15 +212,34 @@ if (-not $Uninstall) {
 # ------------------------------------------------------------------ 6. app Claude
 if (-not $SkipDesktop) {
     Step "6. App Claude (claude_desktop_config.json)"
-    $cfgs = @()
-    $pk = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "Packages") -Directory -Filter "Claude_*" -ErrorAction SilentlyContinue
-    foreach ($d in $pk) { $cfgs += Join-Path $d.FullName "LocalCache\Roaming\Claude\claude_desktop_config.json" }
-    $cfgs += Join-Path $env:APPDATA "Claude\claude_desktop_config.json"
-    $existing = @($cfgs | Where-Object { Test-Path $_ })
-    if ($existing.Count -gt 0) { $targets = $existing }
-    elseif ($pk) { $targets = @($cfgs[0]) }
-    elseif (Test-Path (Join-Path $env:APPDATA "Claude")) { $targets = @($cfgs[-1]) }
-    else { $targets = @(); Warn "app Claude non trovata: passo saltato" }
+    # Posizioni note del file (l'app le ha cambiate tra una versione e l'altra):
+    #   %LOCALAPPDATA%\Claude-Data\claude_<id>\                         (versioni recenti)
+    #   %LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\  (pacchetto, versioni precedenti)
+    #   %APPDATA%\Claude\                                                (installazione classica)
+    # Si usa solo un file esistente, il piu' recente. L'installer non crea mai il file:
+    # se lo creasse nella cartella sbagliata, l'app non lo leggerebbe.
+    $cand = @()
+    foreach ($d in @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "Claude-Data") -Directory -Filter "claude_*" -ErrorAction SilentlyContinue)) {
+        $cand += Join-Path $d.FullName "claude_desktop_config.json"
+    }
+    foreach ($d in @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "Packages") -Directory -Filter "Claude_*" -ErrorAction SilentlyContinue)) {
+        $cand += Join-Path $d.FullName "LocalCache\Roaming\Claude\claude_desktop_config.json"
+    }
+    $cand += Join-Path $env:APPDATA "Claude\claude_desktop_config.json"
+    $found = @($cand | Where-Object { Test-Path $_ } | ForEach-Object { Get-Item $_ } | Sort-Object LastWriteTime -Descending)
+    $targets = @()
+    if ($found.Count -eq 0) {
+        Warn "file di configurazione dell'app non trovato: apri l'app, Settings > Developer > Edit Config, e rilancia l'installer"
+    } else {
+        $targets = @($found[0].FullName)
+        Info "file in uso (il piu' recente): $($found[0].FullName) ($($found[0].LastWriteTime))"
+        foreach ($f in @($found | Select-Object -Skip 1)) {
+            Warn "altro file di configurazione, non modificato (probabilmente vecchio): $($f.FullName) ($($f.LastWriteTime))"
+        }
+        if ($found[0].Length -lt 300) {
+            Warn "il file in uso e' molto piccolo ($($found[0].Length) byte): verifica con Settings > Developer > Edit Config che sia quello dell'app"
+        }
+    }
     if ($targets.Count -gt 0 -and $desktopRunning -and -not $DryRun) {
         Warn "l'app Claude e' aperta: chiudila con Quit (icona nell'area di notifica) e rilancia l'installer. Configurazione non modificata"
         $targets = @()
