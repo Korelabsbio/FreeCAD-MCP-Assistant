@@ -6,9 +6,9 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.6.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
-messe in tavola (0.6.0) verificate con i test automatici, con e senza GUI, su FreeCAD 1.1.3 per Linux:
-la prova su Windows è da fare.
+Versione **0.6.1**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+messe in tavola (0.6.0) provate anche su Windows; 0.6.1 (filettature e quote) verificata con i
+test automatici, con e senza GUI, su FreeCAD 1.1.3 per Linux.
 
 ## Contenuto
 
@@ -144,6 +144,27 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
   raggi a richiesta). Il valore restituito è calcolato dalla geometria della vista.
   Le etichette sono messe fuori dalla vista in file successive; `move_dimension`
   le sposta.
+- **Fori filettati (0.6.1)**: i cerchi che appartengono a una feature Hole con
+  filettatura sono riconosciuti (`find_view_edges` → `thread`) e quotati con la
+  designazione ISO: `M8` per il passo grosso, `M10×1` per il passo fine, con il
+  numero dei fori (`4× M8`). Viene aggiunto l'arco sottile di 3/4 al diametro
+  nominale (ISO 6410). A scale piccole l'arco quasi coincide con il cerchio di
+  preforatura (per M8 a 1:2 la differenza è 0,3 mm sulla carta). Fori ciechi:
+  designazione senza profondità, segnalata in `warnings`. Non coperti: i fori
+  copiati da pattern o specchiature.
+- FreeCAD 1.1 dà agli spigoli cosmetici creati da Python il tipo di linea della
+  preferenza `CenterLineStyle` (tratteggiata) e ignora lo stile passato: l'addon
+  imposta la preferenza a «continua» solo durante la creazione dell'arco.
+- **Distanze tra cerchi**: TechDraw misura la distanza tra due cerchi da bordo a
+  bordo (104 − 6,8 = 97,2 per due fori M8). `add_dimension` aggiunge un vertice
+  nel centro di ogni cerchio e quota tra i centri (`refs_used`).
+- **Posizione delle quote**: ogni quota va nella prima fila libera del suo lato,
+  calcolata da dove stanno davvero le quote (resta corretta dopo undo o
+  cancellazioni). Diametri e raggi stanno sotto la vista con linee di richiamo a
+  45° verso l'esterno. Lo spazio tra le viste e verso i bordi tiene conto delle
+  quote presenti: dopo `add_dimension` e `auto_dimension` la tavola si reimpagina
+  se serve (`scale_changed` se cambia la scala). `drawing_layout` segnala anche le
+  etichette fuori area, sopra un'altra vista o sovrapposte tra loro.
 - `add_section(view, direction, origin, label)`: sezione con tratteggio, messa
   nella cella libera accanto alla vista che permette la scala più grande.
 - `drawing_layout(page)`: riquadri e problemi (viste fuori area, sovrapposte o
@@ -220,8 +241,8 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`185/185 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
-42 tavole). Senza GUI il PDF non si può esportare: il test verifica che venga
+`199/199 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
+42 tavole, 14 filettature e quote). Senza GUI il PDF non si può esportare: il test verifica che venga
 rifiutato. Il pannello grafico non è coperto: va provato a mano.
 
 ## Installazione e aggiornamento con lo script

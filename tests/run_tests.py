@@ -789,6 +789,96 @@ def run_drawing():
           and App.ActiveDocument.getObject(page) is not None)
 
 
+def run_drawing_threads():
+    print("\n--- Tavole: filettature e quote (0.6.1)")
+    o.new_document("TH")
+    body = o.create_body("Piastra")["body"]
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    rect(sk, 0, 0, 120, 60)
+    o.pad(sk, 15, False, False, "Base")
+    hs = circle_sketch(body, "XY_Plane", [(8, 8), (112, 8), (8, 52), (112, 52)], 4)
+    o.hole(hs, None, "M8x1.25", None, True, None, None, None, None, True, "Fori M8")
+    fs = o.create_sketch(body, "XY_Plane", 15)["sketch"]
+    o.add_geometry(fs, [{"type": "circle", "center": [60, 30], "r": 5}])
+    o.hole(fs, None, "M10x1.0", 10, False, None, None, None, None, False, "Foro M10 cieco")
+    r = o.create_drawing(body, None, None, "auto", "First angle", True, True)
+    page = r["page"]
+    views = {v["kind"]: v["name"] for v in r["views"]}
+    top = views["Top"]
+    tv = App.ActiveDocument.getObject(top)
+    circ = o.find_view_edges(top, "circle")["edges"]
+    th = sorted(e.get("thread", "-") for e in circ)
+    check("find_view_edges riconosce i fori filettati", th == ["M10×1", "M8", "M8", "M8", "M8"], ascii(th))
+    ad = o.auto_dimension(top)
+    kinds = {d["kind"]: d for d in ad["dimensions"]}
+    check("auto_dimension: 4x M8 e M10x1 al posto dei diametri di preforatura",
+          "thread M8" in kinds and kinds["thread M8"]["count"] == 4 and "thread M10×1" in kinds
+          and not any(k == "diameter" for k in kinds), ascii(list(kinds)))
+    d8 = App.ActiveDocument.getObject(kinds["thread M8"]["dimension"])
+    check("etichetta '4× M8' (testo imposto)", d8.Arbitrary and d8.FormatSpec == "4\u00d7 M8",
+          ascii(d8.FormatSpec))
+    check("foro cieco segnalato (profondita' non quotata)",
+          any("M10" in w for w in ad.get("warnings", [])), ad.get("warnings"))
+    arcs = sorted((round(c.Center.x, 1), round(c.Center.y, 1), round(c.Radius, 2)) for c in tv.CosmeticEdges)
+    check("archi di 3/4 al diametro nominale (4 x r4, 1 x r5)",
+          arcs == [(-52.0, -22.0, 4.0), (-52.0, 22.0, 4.0), (0.0, 0.0, 5.0), (52.0, -22.0, 4.0),
+                   (52.0, 22.0, 4.0)], arcs)
+    o.auto_dimension(top)
+    check("archi non duplicati da una seconda auto_dimension", len(tv.CosmeticEdges) == 5,
+          len(tv.CosmeticEdges))
+    o.undo(1)
+
+    m8 = [e for e in circ if e.get("thread") == "M8"]
+    one = o.add_dimension(top, "Diameter", [m8[0]["id"]])
+    check("add_dimension su un foro filettato: designazione M8", one.get("thread") == "M8", one)
+    bottom = sorted([e for e in m8 if e["center"][1] < 0], key=lambda e: e["center"][0])
+    dx = o.add_dimension(top, "DistanceX", [bottom[0]["id"], bottom[1]["id"]])
+    raw = App.ActiveDocument.getObject(dx["dimension"]).getRawValue()
+    check("distanza tra due fori = interasse 104 (anche per TechDraw)",
+          near(dx["value"], 104) and near(raw, 104) and dx.get("refs_used", [""])[0].startswith("Vertex"),
+          (dx, raw))
+    expect_error("distanza con un solo cerchio rifiutata",
+                 lambda: o.add_dimension(top, "DistanceX", [bottom[0]["id"]]), "ValueError")
+    right = sorted([e for e in m8 if e["center"][0] > 0], key=lambda e: e["center"][1])
+    dy = o.add_dimension(top, "DistanceY", [right[0]["id"], right[1]["id"]])
+    pos = (App.ActiveDocument.getObject(dy["dimension"]).X.Value,)
+    o.undo(1)
+    dy2 = o.add_dimension(top, "DistanceY", [right[0]["id"], right[1]["id"]])
+    check("dopo undo la quota torna nella prima fila libera",
+          near(App.ActiveDocument.getObject(dy2["dimension"]).X.Value, pos[0]) and near(dy2["value"], 44),
+          (pos, App.ActiveDocument.getObject(dy2["dimension"]).X.Value))
+    lay = o.drawing_layout(page)
+    check("impaginazione senza problemi dopo le quote", lay["problems"] == [], lay["problems"])
+
+    # tre quote verticali sul lato destro: lo spazio verso la vista accanto cresce
+    before = {v["name"]: v["box"] for v in lay["views"]}
+    for _ in range(3):
+        o.add_dimension(top, "DistanceY", [right[0]["id"], right[1]["id"]])
+    lay2 = o.drawing_layout(page)
+    after = {v["name"]: v["box"] for v in lay2["views"]}
+    iso = views["Isometric"]
+    gap = after[iso][0] - after[top][2] if after[iso][0] > after[top][2] else None
+    check("piu' quote sul lato: le viste si allontanano",
+          lay2["problems"] == [] and (gap is None or gap > 22 + 1e-6)
+          and before != after, (gap, lay2["problems"]))
+
+    d = App.ActiveDocument.getObject(dy2["dimension"])
+    tb = after[top]
+    ib = after[iso]
+    o.move_dimension(dy2["dimension"], (ib[0] + ib[2]) / 2 - ((tb[0] + tb[2]) / 2 + d.X.Value),
+                     (ib[1] + ib[3]) / 2 - ((tb[1] + tb[3]) / 2 + d.Y.Value))
+    lay3 = o.drawing_layout(page)
+    check("quota spostata sulla vista accanto: problema segnalato",
+          any("etichetta sulla vista" in p for p in lay3["problems"]), lay3["problems"])
+    o.undo(1)
+
+    sec = o.add_section(top, "up", None, "B")
+    o.undo(1)
+    lay4 = o.drawing_layout(page, "auto")
+    check("undo della sezione: la tavola si reimpagina senza la vista eliminata",
+          all(v["name"] != sec["section"] for v in lay4["views"]), [v["name"] for v in lay4["views"]])
+
+
 try:
     run()
     run_params()
@@ -796,6 +886,7 @@ try:
     run_plan()
     run_assembly()
     run_drawing()
+    run_drawing_threads()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

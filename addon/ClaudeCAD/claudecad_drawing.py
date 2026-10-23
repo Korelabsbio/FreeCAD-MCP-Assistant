@@ -38,6 +38,9 @@ GAP = 22.0      # mm di pagina tra le viste (spazio per due file di quote)
 MARGIN = 8.0    # mm tra le viste e il bordo dell'area utile
 DIM_STEP = 7.0  # mm tra file di quote parallele
 DIM_FIRST = 8.0
+ROUND_EXTRA = 5.0  # le etichette di diametri e raggi sono inclinate: piu' spazio
+LABEL_W, LABEL_H = 14.0, 6.0  # ingombro approssimato di un'etichetta di quota
+THREAD_WEIGHT = 0.25  # linea sottile dell'arco di 3/4 (ISO 6410)
 DIM_TYPES = ("Distance", "DistanceX", "DistanceY", "Radius", "Diameter", "Angle")
 SECTION_DIRS = ("right", "left", "up", "down")
 META = "ClaudeCAD.drawing."
@@ -157,7 +160,11 @@ def _load(doc, page):
     raw = doc.Meta.get(META + page.Name)
     if not raw:
         raise ValueError(f"{page.Name} non e' stata creata con create_drawing")
-    return json.loads(raw)
+    spec = json.loads(raw)
+    # Meta non segue l'undo: toglie le viste che non esistono piu'
+    spec["cells"] = {n: c for n, c in spec["cells"].items() if doc.getObject(n) is not None}
+    spec.pop("dims", None)
+    return spec
 
 
 def _save(doc, page, spec):
@@ -285,10 +292,30 @@ def _grid(doc, page, cells, scale=None):
     rows = sorted({r for c, r in cells.values()}, reverse=True)
     colw = {c: max(sizes[n][0] for n, (cc, r) in cells.items() if cc == c) for c in cols}
     rowh = {r: max(sizes[n][1] for n, (c, rr) in cells.items() if rr == r) for r in rows}
+    # spazio tra colonne e righe: almeno GAP, di piu' se le quote gia' presenti
+    # sui lati affacciati lo richiedono (gli scostamenti delle quote sono in mm di
+    # pagina, quindi non dipendono dalla scala)
+    need = {n: _dim_needs(page, doc.getObject(n)) for n in cells}
+
+    def side_need(names, side):
+        return max([need[n][side] for n in names] + [0.0])
+
+    colgap = {c: max(GAP, side_need([n for n, (cc, r) in cells.items() if cc == c], "right") +
+                     side_need([n for n, (cc, r) in cells.items() if cc == cols[i + 1]], "left") + 4.0)
+              for i, c in enumerate(cols[:-1])}
+    rowgap = {r: max(GAP, side_need([n for n, (c, rr) in cells.items() if rr == r], "bottom") +
+                     side_need([n for n, (c, rr) in cells.items() if rr == rows[i + 1]], "top") + 4.0)
+              for i, r in enumerate(rows[:-1])}
+
+    # quote sui lati esterni del blocco: anche loro devono stare nell'area utile
+    out_l = side_need([n for n, (c, r) in cells.items() if c == cols[0]], "left")
+    out_r = side_need([n for n, (c, r) in cells.items() if c == cols[-1]], "right")
+    out_t = side_need([n for n, (c, r) in cells.items() if r == rows[0]], "top")
+    out_b = side_need([n for n, (c, r) in cells.items() if r == rows[-1]], "bottom")
 
     def extent(s):
-        return (s * sum(colw.values()) + GAP * (len(cols) - 1),
-                s * sum(rowh.values()) + GAP * (len(rows) - 1))
+        return (s * sum(colw.values()) + sum(colgap.values()) + out_l + out_r,
+                s * sum(rowh.values()) + sum(rowgap.values()) + out_t + out_b)
 
     avail_w, avail_h = x1 - x0, y1 - y0
     if scale is None:
@@ -300,14 +327,14 @@ def _grid(doc, page, cells, scale=None):
     tw, th = extent(s)
     fit = tw <= avail_w + 1e-6 and th <= avail_h + 1e-6
     # centri di colonne e righe, blocco centrato nell'area utile
-    cx, x = {}, x0 + (avail_w - tw) / 2
+    cx, x = {}, x0 + (avail_w - tw) / 2 + out_l
     for c in cols:
         cx[c] = x + s * colw[c] / 2
-        x += s * colw[c] + GAP
-    cy, y = {}, y1 - (avail_h - th) / 2
+        x += s * colw[c] + colgap.get(c, 0.0)
+    cy, y = {}, y1 - (avail_h - th) / 2 - out_t
     for r in rows:
         cy[r] = y - s * rowh[r] / 2
-        y -= s * rowh[r] + GAP
+        y -= s * rowh[r] + rowgap.get(r, 0.0)
     return s, fit, cx, cy
 
 
@@ -335,6 +362,10 @@ def _layout(doc, page, spec, scale=None):
     views = {name: doc.getObject(name) for name in cells}
     s, fit, cx, cy = _grid(doc, page, cells, scale)
     group = doc.getObject(spec["group"])
+    for v in views.values():
+        old = v.getScale()
+        if old > 0 and abs(old - s) > 1e-9:
+            _rescale_dims(page, v, old, s)
     group.AutoDistribute = False
     group.ScaleType = "Custom"
     group.Scale = s
@@ -351,6 +382,91 @@ def _layout(doc, page, spec, scale=None):
             v.X, v.Y = cx[c], cy[r]
     spec["scale"] = s
     return s, fit
+
+
+def _dim_view(d):
+    refs = d.References2D
+    return refs[0][0] if refs else None
+
+
+def _view_dims(page, v):
+    out = []
+    for x in page.Views:
+        if x.isDerivedFrom("TechDraw::DrawViewDimension"):
+            dv = _dim_view(x)
+            if dv is not None and dv.Name == v.Name:
+                out.append(x)
+    return out
+
+
+def _dim_side(v, d, s=None):
+    """Lato della vista su cui sta l'etichetta e distanza dal bordo (mm di pagina)."""
+    s = v.getScale() if s is None else s
+    w, h = _view_size(v)
+    x, y = d.X.Value, d.Y.Value
+    if y > s * h / 2:
+        return "top", y - s * h / 2
+    if y < -s * h / 2:
+        return "bottom", -y - s * h / 2
+    if x > s * w / 2:
+        return "right", x - s * w / 2
+    if x < -s * w / 2:
+        return "left", -x - s * w / 2
+    return None, 0.0
+
+
+def _dim_needs(page, v):
+    """Spazio occupato dalle quote su ogni lato della vista (mm di pagina)."""
+    need = {"top": 0.0, "bottom": 0.0, "left": 0.0, "right": 0.0}
+    for d in _view_dims(page, v):
+        side, off = _dim_side(v, d)
+        if side:
+            need[side] = max(need[side], off + LABEL_H)
+    return need
+
+
+def _free_offset(page, v, side, base, exclude=None):
+    """Prima fila libera su un lato: le quote non si sovrappongono anche dopo
+    undo o cancellazioni, perche' si guarda dove stanno davvero."""
+    used = []
+    for d in _view_dims(page, v):
+        if exclude is not None and d.Name == exclude.Name:
+            continue
+        sd, off = _dim_side(v, d)
+        if sd == side:
+            used.append(off)
+    i = 0
+    while True:
+        off = base + DIM_STEP * i
+        if all(abs(off - u) >= DIM_STEP * 0.9 for u in used):
+            return off
+        i += 1
+
+
+def _rescale_dims(page, v, s_old, s_new):
+    """Cambio di scala: le quote restano alla stessa distanza dal bordo della vista."""
+    w, h = _view_size(v)
+    k = s_new / s_old
+    for d in _view_dims(page, v):
+        side, off = _dim_side(v, d, s_old)
+        x, y = d.X.Value, d.Y.Value
+        if side == "top":
+            d.X, d.Y = x * k, s_new * h / 2 + off
+        elif side == "bottom":
+            d.X, d.Y = x * k, -(s_new * h / 2 + off)
+        elif side == "right":
+            d.X, d.Y = s_new * w / 2 + off, y * k
+        elif side == "left":
+            d.X, d.Y = -(s_new * w / 2 + off), y * k
+        else:
+            d.X, d.Y = x * k, y * k
+
+
+def _view_center(doc, spec, v):
+    group = doc.getObject(spec["group"])
+    if v in group.Views:
+        return group.X.Value + v.X.Value, group.Y.Value + v.Y.Value
+    return v.X.Value, v.Y.Value
 
 
 def _view_boxes(doc, spec):
@@ -397,6 +513,36 @@ def _layout_report(doc, page, spec):
                 problems.append(f"{doc.getObject(n).Label} e {doc.getObject(m).Label}: "
                                 f"distanza {max(gx, gy):.1f} mm, poco spazio per le quote "
                                 "(usa drawing_layout con scale='auto')")
+    labels = []
+    for n in names:
+        v = doc.getObject(n)
+        vx, vy = _view_center(doc, spec, v)
+        for d in _view_dims(page, v):
+            side, _ = _dim_side(v, d)
+            if d.Type in ("Radius", "Diameter", "Angle"):
+                hw = hh = LABEL_W / 2 * 0.7071  # testo inclinato a 45 gradi
+            elif side in ("left", "right"):
+                hw, hh = LABEL_H / 2, LABEL_W / 2
+            else:
+                hw, hh = LABEL_W / 2, LABEL_H / 2
+            lx, ly = vx + d.X.Value, vy + d.Y.Value
+            box = (lx - hw, ly - hh, lx + hw, ly + hh)
+            labels.append((d, v, box))
+            if box[0] < x0 - 0.5 or box[1] < y0 - 0.5 or box[2] > x1 + 0.5 or box[3] > y1 + 0.5:
+                problems.append(f"quota {d.Label} ({v.Label}): etichetta fuori dall'area utile")
+            for m in names:
+                if m == n:
+                    continue
+                q = boxes[m]
+                if box[0] < q[2] and q[0] < box[2] and box[1] < q[3] and q[1] < box[3]:
+                    problems.append(f"quota {d.Label} ({v.Label}): etichetta sulla vista "
+                                    f"{doc.getObject(m).Label} (usa move_dimension o "
+                                    "drawing_layout con scale='auto')")
+    for i, (d1, v1, b1) in enumerate(labels):
+        for d2, v2, b2 in labels[i + 1:]:
+            if b1[0] < b2[2] and b2[0] < b1[2] and b1[1] < b2[3] and b2[1] < b1[3]:
+                problems.append(f"etichette delle quote {d1.Label} e {d2.Label} vicine o "
+                                "sovrapposte: controlla con lo screenshot (move_dimension)")
     return {
         "scale": _scale_text(spec["scale"]),
         "usable_area": [o._r(x) for x in (x0, y0, x1, y1)],
@@ -592,8 +738,12 @@ def find_view_edges(view, kind=None, orientation=None, min_length=None, radius=N
     vista, y in alto): non sono le coordinate del modello."""
     v = _view(view)
     ready = _ensure_fresh(v)
+    tmap = _thread_map(v)
     found = []
     for e, info in _view_edges(v, include_hidden):
+        t = _thread_of(tmap, info)
+        if t:
+            info["thread"] = t["thread"]
         if kind and info["kind"] != kind:
             continue
         if orientation and info.get("orientation") != orientation:
@@ -630,22 +780,20 @@ def _ref_point(v, ref):
 
 
 def _place_dimension(doc, page, spec, v, d, dtype, refs):
-    """Quote lineari fuori dalla vista, in file successive; diametri e raggi in
-    diagonale rispetto al centro del cerchio."""
+    """Quote lineari fuori dalla vista, nella prima fila libera del lato piu'
+    vicino; diametri e raggi in una fascia sotto la vista."""
     s = v.getScale()
     w, h = _view_size(v)
     pts = [_ref_point(v, r) for r in refs]
     mid = pts[0][0] if len(pts) == 1 else (pts[0][0] + pts[1][0]) * 0.5
-    counters = spec.setdefault("dims", {}).setdefault(v.Name, {})
     if dtype in ("Radius", "Diameter", "Angle"):
-        # etichette dei cerchi in una fascia sotto la vista, spostate a destra del
-        # centro perche' la linea di richiamo sia obliqua
-        k = counters.get("bottom", 0)
-        counters["bottom"] = k + 1
-        e = pts[0][1]
-        r = e.Curve.Radius if e is not None and hasattr(e.Curve, "Radius") else 0.0
-        d.X = s * (mid.x + r) + 6.0
-        d.Y = -(s * h / 2 + DIM_FIRST + 5.0 + DIM_STEP * k)  # testo inclinato: piu' spazio
+        # etichetta sotto la vista, linea di richiamo a 45 gradi verso l'esterno:
+        # le linee della stessa meta' della vista sono parallele e non si incrociano
+        off = _free_offset(page, v, "bottom", DIM_FIRST + ROUND_EXTRA, exclude=d)
+        depth = s * h / 2 + off + s * mid.y
+        sgn = 1.0 if mid.x >= 0 else -1.0
+        d.X = s * mid.x + sgn * depth
+        d.Y = -(s * h / 2 + off)
         return
     horizontal = dtype == "DistanceX"
     if dtype == "Distance":
@@ -657,15 +805,13 @@ def _place_dimension(doc, page, spec, v, d, dtype, refs):
         horizontal = abs(b.x - a.x) >= abs(b.y - a.y)
     if horizontal:
         side = "top" if mid.y >= 0 else "bottom"
-        k = counters.get(side, 0)
-        counters[side] = k + 1
-        y = s * h / 2 + DIM_FIRST + DIM_STEP * k
+        off = _free_offset(page, v, side, DIM_FIRST, exclude=d)
+        y = s * h / 2 + off
         d.X, d.Y = s * mid.x, y if side == "top" else -y
     else:
         side = "right" if mid.x >= 0 else "left"
-        k = counters.get(side, 0)
-        counters[side] = k + 1
-        x = s * w / 2 + DIM_FIRST + DIM_STEP * k
+        off = _free_offset(page, v, side, DIM_FIRST, exclude=d)
+        x = s * w / 2 + off
         d.X, d.Y = (x if side == "right" else -x), s * mid.y
 
 
@@ -714,19 +860,51 @@ def add_dimension(view, type, refs, label=None):
                 type_name(v.getEdgeByIndex(int(refs[0][4:]))) != "Circle":
             raise ValueError(f"{type} richiede un solo spigolo circolare")
 
+    circle_refs = [r for r in refs if r.startswith("Edge")
+                   and type_name(v.getEdgeByIndex(int(r[4:]))) == "Circle"]
+    if type in ("Distance", "DistanceX", "DistanceY") and circle_refs and len(refs) == 1:
+        raise ValueError("per una distanza da un cerchio servono due riferimenti; "
+                         "per la misura del cerchio usa Diameter")
+    thread = einfo = None
+    if type == "Diameter":
+        einfo = _edge_info(int(refs[0][4:]), v.getEdgeByIndex(int(refs[0][4:])), True)
+        thread = _thread_of(_thread_map(v), einfo)
+
     def op(doc):
         spec = _load(doc, page)
-        d = _new_dimension(doc, page, spec, v, type, refs)
+        use = list(refs)
+        if type in ("Distance", "DistanceX", "DistanceY"):
+            use = [_center_vertex(v, v.getEdgeByIndex(int(r[4:])).Curve.Center) if r in circle_refs
+                   else r for r in refs]
+        d = _new_dimension(doc, page, spec, v, type, use)
         if label:
             d.Label = label
-        _save(doc, page, spec)
+        if thread:
+            d.Arbitrary = True
+            d.FormatSpec = thread["thread"]
+            _thread_arc(v, einfo, thread["nominal"])
         doc.recompute()
-        return d
+        new_scale = _relayout(doc, page)
+        doc.recompute()
+        return d, new_scale
 
-    d = o._transaction("Quota", op)
+    d, new_scale = o._transaction("Quota", op)
+    if new_scale:
+        _refresh_page(page)
     value = _measure(v, type, refs)
     result = {"ok": True, "dimension": d.Name, "view": v.Name, "type": type,
               "refs": refs, "value": o._r(value)}
+    used = [sub for _, subs in d.References2D
+            for sub in (subs if isinstance(subs, (list, tuple)) else [subs])]
+    if list(used) != list(refs):
+        result["refs_used"] = list(used)
+        result["note"] = "distanza tra i centri dei cerchi (vertici aggiunti nei centri)"
+    if thread:
+        result["thread"] = thread["thread"]
+        if not thread["through"]:
+            result["warning"] = "foro filettato cieco: la profondita' della filettatura non e' quotata"
+    if new_scale:
+        result["scale_changed"] = new_scale
     if type in ("Distance", "DistanceX", "DistanceY") and abs(value) < 1e-6:
         result["warning"] = "valore nullo: i riferimenti non hanno distanza in questa direzione"
     return result
@@ -769,9 +947,137 @@ def type_name(e):
     return type(e.Curve).__name__
 
 
+def _thread_label(h):
+    """Designazione ISO: M8 per il passo grosso, M10×1 per il passo fine."""
+    m = re.match(r"^M(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$", h.ThreadSize)
+    if not m:
+        return h.ThreadSize, None
+    nominal = float(m.group(1))
+    if "Fine" in h.ThreadType:
+        pitch = f"{float(m.group(2)):g}".replace(".", ",")
+        return f"M{m.group(1)}×{pitch}", nominal
+    return f"M{m.group(1)}", nominal
+
+
+def _thread_map(v):
+    """Cerchi della vista che sono fori filettati (feature Hole con Threaded):
+    lista di (centro 2D, diametro di preforatura, designazione, diametro nominale,
+    passante, nome della feature). Copre i fori disegnati negli sketch delle Hole,
+    non le loro copie create da pattern o specchiature."""
+    out = []
+    try:
+        origin = v.projectPoint(v.getGeometricCenter())
+    except Exception:
+        return out
+    for src in v.Source:
+        group = src.Group if src.TypeId == "PartDesign::Body" else []
+        for h in group:
+            if h.TypeId != "PartDesign::Hole" or not getattr(h, "Threaded", False):
+                continue
+            label, nominal = _thread_label(h)
+            if nominal is None:
+                continue
+            sketch, subs = h.Profile if h.Profile else (None, [])
+            if sketch is None:
+                continue
+            pl = sketch.getGlobalPlacement()
+            for i, g in enumerate(sketch.Geometry):
+                if type(g).__name__ != "Circle":
+                    continue
+                if subs and subs != [""] and f"Edge{i + 1}" not in subs:
+                    continue
+                p = v.projectPoint(pl.multVec(g.Center)) - origin
+                out.append(((p.x, p.y), h.Diameter.Value, label, nominal,
+                            h.DepthType == "ThroughAll", h.Name))
+    return out
+
+
+def _thread_of(tmap, info):
+    if info.get("kind") != "circle":
+        return None
+    cx, cy = info["center"]
+    for (x, y), dia, label, nominal, through, name in tmap:
+        if abs(x - cx) < 0.05 and abs(y - cy) < 0.05 and abs(dia - info["diameter"]) < 0.05:
+            return {"thread": label, "nominal": nominal, "through": through, "hole": name}
+    return None
+
+
+def _thread_arc(v, info, nominal):
+    """Arco sottile di 3/4 al diametro nominale (rappresentazione ISO 6410 del
+    foro filettato visto in pianta); non lo duplica se esiste gia'."""
+    cx, cy = info["center"]
+    r = nominal / 2
+    for ce in v.CosmeticEdges:
+        c = ce.Center
+        if abs(c.x - cx) < 0.05 and abs(c.y - cy) < 0.05 and abs(ce.Radius - r) < 0.05:
+            return None
+    # FreeCAD 1.1 ricava il tipo di linea degli spigoli cosmetici dalla preferenza
+    # CenterLineStyle (tratteggiata) al momento della creazione, e lo stile passato
+    # da Python non lo cambia: la preferenza viene messa a "continua" per la sola
+    # creazione e poi ripristinata.
+    grp = App.ParamGet("User parameter:BaseApp/Preferences/Mod/TechDraw/Decorations")
+    had = "CenterLineStyle" in grp.GetInts()
+    old = grp.GetInt("CenterLineStyle", 2)
+    grp.SetInt("CenterLineStyle", 1)
+    try:
+        return v.makeCosmeticCircleArc(App.Vector(cx, cy, 0), r, 90.0, 360.0, 1, THREAD_WEIGHT)
+    finally:
+        if had:
+            grp.SetInt("CenterLineStyle", old)
+        else:
+            grp.RemInt("CenterLineStyle")
+
+
+def _center_vertex(v, center):
+    """Vertice cosmetico nel centro di un cerchio (TechDraw misura la distanza tra
+    due cerchi da bordo a bordo, non tra i centri). Restituisce 'VertexN'."""
+    def find():
+        i = 0
+        while True:
+            try:
+                p = v.getVertexByIndex(i).Point
+            except Exception:
+                return None
+            if abs(p.x - center.x) < 1e-4 and abs(p.y - center.y) < 1e-4:
+                return f"Vertex{i}"
+            i += 1
+    ref = find()
+    if ref:
+        return ref
+    v.makeCosmeticVertex(App.Vector(center.x, center.y, 0))
+    v.recompute()
+    ref = find()
+    if ref is None:
+        raise RuntimeError("vertice nel centro del cerchio non creato")
+    return ref
+
+
+def _relayout(doc, page):
+    """Dopo nuove quote: reimpagina se le quote chiedono piu' spazio tra le viste.
+    Restituisce la scala (testo) se e' cambiata, altrimenti None."""
+    spec = _load(doc, page)
+    old = spec.get("scale")
+    s, fit = _layout(doc, page, spec, spec.get("scale_fixed"))
+    _save(doc, page, spec)
+    if old is not None and abs(old - s) > 1e-9:
+        _update_scale_field(page, s)
+        return _scale_text(s)
+    return None
+
+
+def _refresh_page(page):
+    doc = o._doc()
+    spec = _load(doc, page)
+    _refresh_views([doc.getObject(n) for n in spec["cells"]])
+
+
 def _outermost(v, ids):
-    """Tra cerchi uguali, quello piu' lontano dal centro della vista."""
-    return max(ids, key=lambda i: v.getEdgeByIndex(int(i[4:])).Curve.Center.Length)
+    """Tra cerchi uguali, il piu' vicino al bordo inferiore (dove vanno le
+    etichette), a parita' il piu' a sinistra."""
+    def key(i):
+        c = v.getEdgeByIndex(int(i[4:])).Curve.Center
+        return (round(c.y, 3), round(c.x, 3))
+    return min(ids, key=key)
 
 
 def auto_dimension(view, arcs=False):
@@ -782,12 +1088,19 @@ def auto_dimension(view, arcs=False):
     page = _page_of(v)
     _ensure_fresh(v)
     edges = _view_edges(v)
-    circles, arcs_by_r = {}, {}
+    tmap = _thread_map(v)
+    circles, arcs_by_r, threads = {}, {}, {}
     for e, info in edges:
         if info["kind"] == "circle":
-            circles.setdefault(info["diameter"], []).append(info["id"])
+            t = _thread_of(tmap, info)
+            if t:
+                threads.setdefault(t["thread"], (t, []))[1].append(info)
+            else:
+                circles.setdefault(info["diameter"], []).append(info["id"])
         elif info["kind"] == "arc":
             arcs_by_r.setdefault(info["radius"], []).append(info["id"])
+
+    warnings = []
 
     def op(doc):
         spec = _load(doc, page)
@@ -801,36 +1114,57 @@ def auto_dimension(view, arcs=False):
             # ingombro: sempre fuori dalla vista, lato alto / sinistro
             s = v.getScale()
             w, h = _view_size(v)
-            counters = spec.setdefault("dims", {}).setdefault(v.Name, {})
             side = "top" if direction == 0 else "left"
-            k = counters.get(side, 0)
-            counters[side] = k + 1
-            off = DIM_FIRST + DIM_STEP * k
+            d.X, d.Y = 0.0, 0.0
+            off = _free_offset(page, v, side, DIM_FIRST, exclude=d)
             if direction == 0:
                 d.X, d.Y = 0.0, s * h / 2 + off
             else:
                 d.X, d.Y = -(s * w / 2 + off), 0.0
             made.append((d, "extent " + ("X" if direction == 0 else "Y"), None,
                          _extent(v, direction)))
-        for dia, ids in sorted(circles.items()):
-            d = _new_dimension(doc, page, spec, v, "Diameter", [_outermost(v, ids)])
-            if len(ids) > 1:
-                d.FormatSpec = f"{len(ids)}× " + d.FormatSpec
-            made.append((d, "diameter", len(ids), dia))
+        # un'etichetta per misura; i cerchi piu' a sinistra prendono le file piu'
+        # vicine alla vista, cosi' le linee di richiamo (verso destra) non si incrociano
+        groups = [("d", dia, None, ids) for dia, ids in circles.items()] + \
+                 [("t", name, t, [i["id"] for i in infos]) for name, (t, infos) in threads.items()]
+        groups = [(kind, key, t, ids, _outermost(v, ids)) for kind, key, t, ids in groups]
+        groups.sort(key=lambda g: v.getEdgeByIndex(int(g[4][4:])).Curve.Center.x)
+        for kind, key, t, ids, rep in groups:
+            d = _new_dimension(doc, page, spec, v, "Diameter", [rep])
+            if kind == "d":
+                if len(ids) > 1:
+                    d.FormatSpec = f"{len(ids)}× " + d.FormatSpec
+                made.append((d, "diameter", len(ids), key))
+                continue
+            d.Arbitrary = True
+            d.FormatSpec = (f"{len(ids)}× " if len(ids) > 1 else "") + key
+            for i in threads[key][1]:
+                _thread_arc(v, i, t["nominal"])
+            made.append((d, "thread " + key, len(ids), t["nominal"]))
+            if not t["through"]:
+                warnings.append(f"{key}: foro cieco, profondita' della filettatura non quotata")
         if arcs:
             for r, ids in sorted(arcs_by_r.items()):
                 d = _new_dimension(doc, page, spec, v, "Radius", [_outermost(v, ids)])
                 if len(ids) > 1:
                     d.FormatSpec = f"{len(ids)}× " + d.FormatSpec
                 made.append((d, "radius", len(ids), r))
-        _save(doc, page, spec)
         doc.recompute()
-        return made
+        new_scale = _relayout(doc, page)
+        doc.recompute()
+        return made, new_scale
 
-    made = o._transaction("Quote automatiche", op)
-    return {"ok": True, "view": v.Name,
-            "dimensions": [{"dimension": d.Name, "kind": k, "value": o._r(val),
-                            **({"count": n} if n else {})} for d, k, n, val in made]}
+    made, new_scale = o._transaction("Quote automatiche", op)
+    if new_scale:
+        _refresh_page(page)
+    result = {"ok": True, "view": v.Name,
+              "dimensions": [{"dimension": d.Name, "kind": k, "value": o._r(val),
+                              **({"count": n} if n else {})} for d, k, n, val in made]}
+    if warnings:
+        result["warnings"] = warnings
+    if new_scale:
+        result["scale_changed"] = new_scale
+    return result
 
 
 def add_section(view, direction="right", origin=None, label="A"):

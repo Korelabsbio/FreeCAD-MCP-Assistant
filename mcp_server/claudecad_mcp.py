@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -582,7 +582,8 @@ def find_view_edges(view: str, kind: str | None = None, orientation: str | None 
                     min_length: float | None = None, radius: float | None = None,
                     include_hidden: bool = False, include_vertices: bool = False) -> str:
     """Spigoli di una vista (EdgeN) con tipo (line, circle, arc), lunghezza, estremi,
-    orientamento (horizontal, vertical, oblique), centro e diametro dei cerchi.
+    orientamento (horizontal, vertical, oblique), centro e diametro dei cerchi;
+    "thread" (es. "M8") per i cerchi che sono fori filettati.
     Coordinate 2D della vista, non in scala, origine al centro della vista, y in
     alto: NON sono coordinate del modello. include_vertices aggiunge i VertexN."""
     return _out(_call("find_view_edges", view, kind, orientation, min_length, radius,
@@ -594,16 +595,21 @@ def add_dimension(view: str, type: str, refs: list[str], label: str | None = Non
     """Aggiunge una quota alla vista. type: Distance, DistanceX, DistanceY, Radius,
     Diameter, Angle. refs: uno o due riferimenti da find_view_edges, es. ["Edge3"]
     (lunghezza dello spigolo), ["Vertex0", "Vertex5"] (distanza tra punti),
-    ["Edge1", "Edge4"] (tra spigoli paralleli o angolo). Restituisce il valore
-    misurato (mm o gradi): verificalo con la misura attesa."""
+    ["Edge1", "Edge4"] (tra spigoli paralleli o angolo). Una distanza tra due cerchi
+    e' misurata tra i centri (interasse). Diameter su un foro filettato scrive la
+    designazione (es. M8) e disegna l'arco di 3/4 al diametro nominale.
+    La tavola si reimpagina se le quote chiedono piu' spazio (scale_changed).
+    Restituisce il valore misurato (mm o gradi): verificalo con la misura attesa."""
     return _out(_call("add_dimension", view, type, refs, label))
 
 
 @mcp.tool()
 def auto_dimension(view: str, arcs: bool = False) -> str:
     """Quote automatiche: ingombri orizzontale e verticale, un diametro per ogni
-    misura di foro (con il numero di fori uguali); con arcs=true anche un raggio
-    per ogni misura di raccordo."""
+    misura di foro (con il numero di fori uguali); i fori filettati (feature Hole)
+    sono quotati con la designazione (4× M8, M10×1 per il passo fine) e l'arco di
+    3/4 al diametro nominale; per i fori ciechi la profondita' non e' quotata
+    (warnings). Con arcs=true anche un raggio per ogni misura di raccordo."""
     return _out(_call("auto_dimension", view, arcs))
 
 
@@ -621,7 +627,8 @@ def add_section(view: str, direction: str = "right", origin: list[float] | None 
 @mcp.tool()
 def drawing_layout(page: str, scale: str | None = None) -> str:
     """Senza scale: riquadro di ogni vista e problemi (viste fuori dall'area utile,
-    sovrapposte o troppo vicine per le quote). Con scale ("auto" o "1:2"):
+    sovrapposte o troppo vicine; etichette di quote fuori area, sopra un'altra vista
+    o sovrapposte tra loro). Con scale ("auto" o "1:2"):
     reimpagina la tavola con quella scala e aggiorna il cartiglio."""
     return _out(_call("drawing_layout", page, scale))
 
