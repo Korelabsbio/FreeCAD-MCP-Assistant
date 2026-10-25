@@ -6,23 +6,25 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.6.1**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
-messe in tavola (0.6.0) provate anche su Windows; 0.6.1 (filettature e quote) verificata con i
-test automatici, con e senza GUI, su FreeCAD 1.1.3 per Linux.
+Versione **0.6.2**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+messe in tavola (0.6.0) provate anche su Windows; 0.6.1 (filettature e quote) e 0.6.2
+(diagnosi, annullamento automatico, coda, ricarica) verificate con i test automatici, con e
+senza GUI, su FreeCAD 1.1.3 per Linux.
 
 ## Contenuto
 
 | Percorso | Ruolo |
 |---|---|
 | `addon/ClaudeCAD/InitGui.py` | avvia il server RPC 2 s dopo l'apertura della GUI |
-| `addon/ClaudeCAD/claudecad_rpc.py` | server XML-RPC; ogni chiamata eseguita sul thread principale Qt |
+| `addon/ClaudeCAD/claudecad_rpc.py` | server XML-RPC; coda sul thread principale Qt, limiti di tempo, `status`, ricarica |
+| `addon/ClaudeCAD/claudecad_state.py` | codice di sessione e numerazione delle transazioni (non ricaricato) |
 | `addon/ClaudeCAD/claudecad_ops.py` | operazioni su documento, Sketcher, PartDesign, file, vista, piano |
 | `addon/ClaudeCAD/claudecad_drawing.py` | messe in tavola TechDraw |
 | `addon/ClaudeCAD/claudecad_panel.py` | pannello "Piano ClaudeCAD" (PySide) |
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (55)
+## Strumenti (57)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -38,6 +40,7 @@ test automatici, con e senza GUI, su FreeCAD 1.1.3 per Linux.
 | Piano | `update_plan`, `set_step_status`, `get_plan`, `rollback_to_step`, `restore_rolled_back_steps` |
 | Tavole | `create_drawing`, `set_title_block`, `find_view_edges`, `add_dimension`, `auto_dimension`, `add_section`, `drawing_layout`, `move_dimension`, `export_drawing` (PDF, SVG, DXF) |
 | Altro | `undo`, `screenshot` (anche di una tavola: `view="page"`) |
+| Robustezza | `status`, `reload_addon` |
 
 Ogni operazione che modifica il documento è una transazione: un solo
 *Undo* la annulla per intero.
@@ -180,6 +183,53 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
 - Modelli diversi dagli ISO 5457 (per esempio `A4_Landscape_TD`): il cartiglio
   non viene riconosciuto e l'impaginazione non lo evita (`create_drawing` lo segnala).
 
+## Diagnosi e annullamento automatico (0.6.2)
+
+- Ogni operazione che modifica il modello registra all'inizio lo stato di ogni
+  oggetto e, dopo il ricalcolo, lo confronta: la risposta riporta in `recompute`
+  gli errori nuovi, quelli risolti e quelli già presenti, i volumi dei Body che
+  cambiano e la **causa probabile** (il primo oggetto in errore che non dipende
+  da altri oggetti in errore). Per uno sketch la causa include gradi di libertà
+  e vincoli in conflitto o ridondanti.
+- Se l'operazione introduce errori nuovi, la transazione viene **annullata**: il
+  modello torna com'era e la risposta contiene `rolled_back: true` con la
+  diagnosi. Vale anche per una feature valida che rompe qualcosa più a valle e
+  per un vincolo che va in conflitto.
+- `set_parameter`, `set_datum` ed `edit_feature` accettano `allow_errors=true` per
+  uno stato intermedio voluto (per esempio due parametri da cambiare uno dopo
+  l'altro); la risposta ha allora `ok: false` e gli errori in `recompute`.
+- Gli oggetti TechDraw non provocano l'annullamento (con la GUI il loro stato
+  può essere transitorio): i loro errori sono riportati in `drawing_errors`.
+
+## Coda, limiti di tempo e stato (0.6.2)
+
+- Le chiamate passano da una coda eseguita sul thread principale di FreeCAD.
+  **Attesa in coda** al massimo 30 s: se FreeCAD non inizia l'operazione, la
+  chiamata è annullata davvero (fino alla 0.6.1 restava in coda e veniva eseguita
+  più tardi). **Esecuzione** al massimo 120 s (300–600 s per tavole, quote,
+  screenshot, export e interferenze): oltre il limite la risposta è
+  `running` con un `call_id`, e il risultato si legge con `status(call_id)`.
+- `status` risponde senza passare dalla coda: versione, se la GUI risponde (un
+  battito aggiornato dal thread principale ogni 30 ms), operazione in corso e da
+  quanto, chiamate in coda, esito delle ultime 10 chiamate.
+- Il server XML-RPC serve più richieste insieme (un thread per richiesta), così
+  `status` risponde anche mentre un'altra chiamata aspetta.
+- Il server MCP controlla la versione dell'addon prima di ogni chiamata (senza
+  coda), così si accorge anche di una ricarica fatta dal pannello.
+
+## Ricarica dell'addon (0.6.2)
+
+- Strumento `reload_addon` oppure, nel pannello «Piano ClaudeCAD», clic destro →
+  **Ricarica ClaudeCAD**. Ricarica operazioni, tavole e pannello senza chiudere
+  FreeCAD né i documenti; rifiutata se ci sono chiamate in coda o in corso.
+- Codice di sessione e numerazione delle transazioni stanno in
+  `claudecad_state.py`, che non viene ricaricato: annullamento e ripristino dei
+  passi del piano funzionano anche per passi eseguiti prima della ricarica.
+- Non si ricaricano `claudecad_rpc.py` (server e coda) e `InitGui.py`: se cambiano,
+  serve riavviare FreeCAD (la risposta lo segnala). Il passaggio dalla 0.6.1 alla
+  0.6.2 richiede quindi un riavvio di FreeCAD.
+- Se cambia anche il server MCP, l'app Claude va riavviata con *Quit*.
+
 ## Controllo di versione
 
 Alla prima chiamata il server MCP verifica che FreeCAD abbia caricato l'addon
@@ -209,6 +259,10 @@ modello e indica quale componente è vecchio:
 Il progetto è sotto git: **non estrarre zip sopra questa cartella**, perché
 sovrascriverebbero la cartella `.git` e la cronologia locale.
 Gli aggiornamenti arrivano come file `claude-cad.bundle`:
+
+Dalla 0.6.2, se un aggiornamento tocca solo l'addon (operazioni, tavole, pannello),
+basta `git pull` e poi **Ricarica ClaudeCAD** dal pannello (o `reload_addon`), senza
+chiudere FreeCAD. Per tutto il resto la procedura completa è:
 
 1. Chiudi FreeCAD e l'app Claude (*Quit* dall'icona nell'area di notifica).
 2. Applica il bundle (il working tree deve essere pulito):
@@ -241,8 +295,9 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`199/199 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
-42 tavole, 14 filettature e quote). Senza GUI il PDF non si può esportare: il test verifica che venga
+`220/220 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
+42 tavole, 14 filettature e quote, 21 robustezza). I test della coda usano un server
+sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga
 rifiutato. Il pannello grafico non è coperto: va provato a mano.
 
 ## Installazione e aggiornamento con lo script

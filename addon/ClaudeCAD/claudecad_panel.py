@@ -133,11 +133,12 @@ class PlanPanel(QtGui.QWidget):
     def _menu(self, pos):
         item = self.tree.itemAt(pos)
         sid = self._step_id(item)
-        if sid is None:
-            return
         menu = QtGui.QMenu(self)
         act_sel = menu.addAction("Seleziona gli oggetti del passo")
-        act_back = menu.addAction(f"Annulla dal passo {sid} in poi...")
+        act_back = menu.addAction(f"Annulla dal passo {sid} in poi..." if sid is not None
+                                  else "Annulla dal passo... (clic su un passo)")
+        act_sel.setEnabled(sid is not None)
+        act_back.setEnabled(sid is not None)
         act_restore = menu.addAction("Ripristina i passi annullati")
         try:
             ok, info = ops.can_restore()
@@ -147,8 +148,13 @@ class PlanPanel(QtGui.QWidget):
         act_restore.setToolTip(info if not ok else f"rifa {info['operations']} operazioni")
         menu.setToolTipsVisible(True)
         run = getattr(menu, "exec", None) or menu.exec_  # PySide6 / PySide2
+        menu.addSeparator()
+        act_reload = menu.addAction("Ricarica ClaudeCAD (dopo un aggiornamento)")
         chosen = run(self.tree.viewport().mapToGlobal(pos))
-        if chosen is act_sel:
+        if chosen is act_reload:
+            # dopo la chiusura del menu: la ricarica sostituisce anche questo pannello
+            QtCore.QTimer.singleShot(0, _reload_from_menu)
+        elif chosen is act_sel:
             self._select(item)
         elif chosen is act_back:
             self._rollback(sid)
@@ -193,6 +199,41 @@ class PlanPanel(QtGui.QWidget):
         App.Console.PrintMessage(f"ClaudeCAD: annullate {len(res['undone'])} operazioni "
                                  f"(passi {', '.join(res['reset_steps'])})\n")
         self.refresh(force=True)
+
+
+def _reload_from_menu():
+    import claudecad_rpc
+    box = QtGui.QMessageBox
+    mw = Gui.getMainWindow()
+    try:
+        res = claudecad_rpc.reload_addon()
+    except Exception as e:
+        box.warning(mw, "Piano ClaudeCAD", f"Ricarica non eseguita: {e}")
+        return
+    msg = f"ClaudeCAD ricaricato: {res['old_version']} -> {res['new_version']}."
+    if res.get("warning"):
+        msg += "\n\n" + res["warning"]
+    if res["old_version"] != res["new_version"]:
+        msg += ("\n\nSe e' cambiato anche il server MCP, chiudi l'app Claude con Quit "
+                "e riaprila; poi usa una chat nuova.")
+    box.information(mw, "Piano ClaudeCAD", msg)
+
+
+def reinstall():
+    """Dopo la ricarica del modulo: sostituisce il contenuto del pannello esistente."""
+    global _dock
+    mw = Gui.getMainWindow()
+    existing = mw.findChild(QtGui.QDockWidget, DOCK_NAME)
+    if existing is None:
+        return install()
+    old = existing.widget()
+    if old is not None and hasattr(old, "timer"):
+        old.timer.stop()
+    existing.setWidget(PlanPanel(existing))
+    if old is not None:
+        old.deleteLater()
+    _dock = existing
+    return _dock
 
 
 def install():

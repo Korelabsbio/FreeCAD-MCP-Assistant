@@ -879,6 +879,157 @@ def run_drawing_threads():
           all(v["name"] != sec["section"] for v in lay4["views"]), [v["name"] for v in lay4["views"]])
 
 
+def run_robustness():
+    print("\n--- Diagnosi, annullamento automatico, coda, ricarica (0.6.2)")
+    import threading
+    import time
+    import xmlrpc.client
+    import claudecad_rpc as rpc
+    import claudecad_state
+
+    # modello: blocco 40x25 con spessore a parametro e raccordo r3 sugli spigoli superiori
+    o.new_document("RB")
+    body = o.create_body("Blocco")["body"]
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    o.add_geometry(sk, RECT)
+    o.add_constraints(sk, RECT_C)
+    pad = o.pad(sk, 10, False, False, "Base")["feature"]["name"]
+    o.set_parameter("spessore", 10, "mm", "spessore")
+    o.link_to_parameter(pad, "Length", "spessore")
+    top = [e["name"] for e in o.find_edges({"type": "line", "z": 10}, None)["edges"]]
+    fil = o.fillet(top, 3, "Raccordo", None)["feature"]["name"]
+    v0 = volume(body)
+
+    try:
+        o.set_parameter("spessore", 2, "mm", None)
+        check("parametro che rompe il raccordo: annullato", False, "nessun errore")
+    except o.ModelError as e:
+        d = e.details
+        check("parametro che rompe il raccordo: annullato, causa = raccordo",
+              d.get("rolled_back") and d["probable_cause"]["name"] == fil, d)
+    p = {x["name"]: x["value"] for x in o.get_parameters()["parameters"]}
+    check("dopo l'annullamento: parametro e volume invariati",
+          near(p["spessore"], 10) and near(volume(body), v0), (p, volume(body), v0))
+    check("dopo l'annullamento: nessun oggetto in errore", o.recompute()["ok"])
+
+    r = o.set_parameter("spessore", 2, "mm", None, True)
+    check("allow_errors: modifica mantenuta, ok=false, errore nuovo riportato",
+          not r["ok"] and r["recompute"]["new_errors"][0]["name"] == fil, r.get("recompute"))
+    r = o.set_parameter("spessore", 10, "mm", None)
+    check("correzione: il raccordo passa tra i risolti",
+          r["ok"] and any(x["name"] == fil for x in r["recompute"]["resolved"]), r.get("recompute"))
+    r = o.set_parameter("spessore", 11, "mm", None)
+    vv = r.get("recompute", {}).get("volumes_mm3", {}).get(body)
+    check("volumi prima/dopo riportati", vv and vv[1] > vv[0], r.get("recompute"))
+    o.set_parameter("spessore", 10, "mm", None)
+
+    n_obj = len(App.ActiveDocument.Objects)
+    try:
+        o.fillet([top[0]], 30, "Troppo", None)
+        check("feature nata non valida: annullata", False, "nessun errore")
+    except o.ModelError as e:
+        check("feature nata non valida: annullata e non presente nel documento",
+              len(App.ActiveDocument.Objects) == n_obj, e.details.get("new_errors"))
+
+    nc = App.ActiveDocument.getObject(sk).ConstraintCount
+    try:
+        o.add_constraints(sk, [{"type": "DistanceX", "args": [0, 1, 0, 2, 30], "name": "doppia"}])
+        check("vincolo in conflitto: annullato", False, "nessun errore")
+    except o.ModelError as e:
+        sk_info = e.details["probable_cause"].get("sketch", {})
+        check("vincolo in conflitto: annullato, conflitti riportati nella causa",
+              App.ActiveDocument.getObject(sk).ConstraintCount == nc and sk_info.get("conflicting"),
+              e.details["probable_cause"])
+
+    res = rpc._error_result(o.ModelError("prova", {"rolled_back": True, "new_errors": []}))
+    check("errore di modello trasmesso come dati strutturati",
+          res["ok"] is False and res["rolled_back"] is True and "trace" not in res, res)
+
+    # --- coda: server reale su una porta di prova, svuotata a mano (niente QTimer)
+    rpc.QUEUE_TIMEOUT_S = 0.5
+    rpc.start(port=9898, use_timer=False)
+    proxy = xmlrpc.client.ServerProxy("http://127.0.0.1:9898", allow_none=True)
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("r", proxy.set_parameter("spessore", 12, "mm", None)))
+    t.start()
+    t.join(5)
+    check("attesa in coda scaduta: chiamata annullata", out.get("r", {}).get("cancelled"), out)
+    rpc._drain()
+    p = {x["name"]: x["value"] for x in o.get_parameters()["parameters"]}
+    check("la chiamata annullata non viene eseguita dopo", near(p["spessore"], 10), p)
+
+    def slow():
+        time.sleep(1.0)
+        return {"ok": True, "slow": True}
+    o.slow_test_op = slow
+    rpc.RUN_TIMEOUTS["slow_test_op"] = 0.3
+    rpc.QUEUE_TIMEOUT_S = 5.0
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("r", rpc._in_main("slow_test_op")()))
+    t.start()
+    seen = {}
+    def watch():
+        time.sleep(0.5)
+        seen["s"] = proxy.status()
+    w = threading.Thread(target=watch)
+    w.start()
+    while t.is_alive():
+        rpc._drain()
+        time.sleep(0.02)
+    w.join(5)
+    r = out.get("r", {})
+    check("operazione oltre il limite: risposta 'running' con call_id",
+          r.get("running") and r.get("call_id"), r)
+    s = seen.get("s", {})
+    check("status risponde mentre FreeCAD e' occupato e indica l'operazione",
+          s.get("current", {}) and s["current"]["name"] == "slow_test_op"
+          and s["gui_responsive"] is False, s)
+    s2 = proxy.status(r.get("call_id"))
+    check("status(call_id) restituisce il risultato arrivato dopo",
+          (s2.get("result") or {}).get("slow") is True, s2.get("result"))
+    check("storico delle chiamate in status",
+          any(h["name"] == "slow_test_op" for h in s2["history"]), s2["history"])
+    check("addon_version risponde senza coda", proxy.addon_version() == o.VERSION)
+
+    # --- ricarica
+    seq_before = claudecad_state.next_seq[0]
+    session = o.SESSION
+    o.update_plan("prova ricarica", [{"id": "1", "title": "pad prova"}])
+    o.set_step_status("1", "in_progress", None, None)
+    s2k = o.create_sketch(body, "XY_Plane", 10)["sketch"]
+    o.add_geometry(s2k, [{"type": "circle", "center": [20, 12], "r": 3}])
+    o.pocket(s2k, 3, "length", False, False, "Tasca")
+    o.set_step_status("1", "done", ["Tasca"], None)
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("r", proxy.reload_addon()))
+    t.start()
+    while t.is_alive():
+        rpc._drain()
+        time.sleep(0.02)
+    import claudecad_ops as o2
+    rr = out.get("r", {})
+    check("reload_addon: ricaricati ops e tavole, stessa sessione",
+          rr.get("ok") and "claudecad_ops" in rr.get("reloaded", []) and rr.get("session") == session
+          and o2.SESSION == session, rr)
+    check("dopo la ricarica la numerazione continua", claudecad_state.next_seq[0] >= seq_before,
+          (claudecad_state.next_seq[0], seq_before))
+    rb = o2.rollback_to_step("1", False)
+    check("annullamento di un passo creato prima della ricarica",
+          App.ActiveDocument.getObject("Tasca") is None and "1" in rb["reset_steps"], rb)
+    ok_call = {}
+    t = threading.Thread(target=lambda: ok_call.setdefault("r", proxy.get_parameters()))
+    t.start()
+    while t.is_alive():
+        rpc._drain()
+        time.sleep(0.02)
+    check("dopo la ricarica il server usa il codice nuovo",
+          ok_call.get("r", {}).get("ok") is True, ok_call)
+    rpc._queue.put(rpc._Call("finta", lambda: None, ()))
+    expect_error("ricarica rifiutata con chiamate in coda", rpc.reload_addon, "RuntimeError")
+    rpc._drain()
+    rpc.stop()
+
+
 try:
     run()
     run_params()
@@ -887,6 +1038,7 @@ try:
     run_assembly()
     run_drawing()
     run_drawing_threads()
+    run_robustness()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

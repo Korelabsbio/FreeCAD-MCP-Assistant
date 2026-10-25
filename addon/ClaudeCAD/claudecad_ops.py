@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 
 EXPORTED = [
     "version",
@@ -115,11 +115,13 @@ def _obj(name):
 # marcata con un identificativo di sessione. La cronologia di undo non si salva nel
 # file, mentre i segni di inizio dei passi si': il codice di sessione impedisce di
 # confondere numeri di sessioni diverse dopo una riapertura.
-import uuid  # noqa: E402
+# Codice di sessione e contatore stanno in claudecad_state, che reload_addon non
+# ricarica: dopo una ricarica la numerazione continua.
+import claudecad_state as _state  # noqa: E402
 
-SESSION = uuid.uuid4().hex[:8]
+SESSION = _state.SESSION
 _SEQ_RE = re.compile(r"^Claude#([0-9a-f]+)-(\d+): ")
-_next_seq = [1]
+_next_seq = _state.next_seq
 
 
 def _seq_of(name):
@@ -134,21 +136,126 @@ def _peek_seq(doc=None):
     return _next_seq[0]
 
 
-def _transaction(label, fn):
+class ModelError(Exception):
+    """L'operazione ha reso non valido il modello ed e' stata annullata.
+    details va nella risposta all'MCP (errori, causa probabile, volumi)."""
+
+    def __init__(self, message, details):
+        super().__init__(message)
+        self.details = details
+
+
+def _counts_for_rollback(o):
+    # Le tavole TechDraw non bloccano: con la GUI il loro stato puo' essere
+    # transitorio (calcolo delle linee nascoste in un thread).
+    return not o.TypeId.startswith("TechDraw::")
+
+
+def _snapshot(doc):
+    state = {}
+    for o in doc.Objects:
+        try:
+            state[o.Name] = bool(o.isValid())
+        except Exception:
+            state[o.Name] = True
+    return state, _volumes(doc)
+
+
+def _err_info(o):
+    info = {"name": o.Name, "label": o.Label, "type": o.TypeId}
+    try:
+        info["status"] = o.getStatusString()
+    except Exception:
+        pass
+    if o.TypeId == "Sketcher::SketchObject":
+        try:
+            rep = _sketch_report(o)
+            info["sketch"] = {k: rep[k] for k in ("dof", "conflicting", "redundant", "malformed")
+                              if k in rep}
+        except Exception:
+            pass
+    return info
+
+
+def _diagnose(doc, before):
+    """Confronto prima/dopo: errori nuovi, risolti, gia' presenti; causa probabile
+    (il primo oggetto in errore che non dipende da altri oggetti in errore)."""
+    valid_before, vol_before = before
+    new, resolved, persistent, drawing = [], [], [], []
+    bad_now = set()
+    for o in doc.Objects:
+        try:
+            ok = bool(o.isValid())
+        except Exception:
+            ok = True
+        was = valid_before.get(o.Name, True)
+        if not ok:
+            bad_now.add(o.Name)
+            if not _counts_for_rollback(o):
+                drawing.append(_err_info(o))
+            elif was:
+                new.append(o)
+            else:
+                persistent.append(_err_info(o))
+        elif not was and o.Name in valid_before:
+            resolved.append({"name": o.Name, "label": o.Label})
+    cause = None
+    for o in new:
+        deps = {d.Name for d in o.OutListRecursive}
+        if not deps & bad_now:
+            cause = _err_info(o)
+            break
+    vol_after = _volumes(doc)
+    volumes = {k: [vol_before.get(k), v] for k, v in vol_after.items()
+               if vol_before.get(k) is None or abs(vol_before[k] - v) > 1e-6}
+    diag = {"new_errors": [_err_info(o) for o in new], "resolved": resolved,
+            "persistent_errors": persistent}
+    if cause:
+        diag["probable_cause"] = cause
+    if drawing:
+        diag["drawing_errors"] = drawing
+    if volumes:
+        diag["volumes_mm3"] = volumes
+    return diag
+
+
+def _transaction(label, fn, allow_errors=False):
+    """Esegue fn in una transazione. Dopo il ricalcolo confronta lo stato del
+    modello con quello iniziale: se l'operazione ha introdotto errori la
+    transazione viene annullata (salvo allow_errors) e si solleva ModelError."""
     doc = _doc()
     if not doc.UndoMode:  # documenti aperti da file senza GUI: undo spento
         doc.UndoMode = 1
+    before = _snapshot(doc)
     seq = _next_seq[0]
     _next_seq[0] = seq + 1
     doc.openTransaction(f"Claude#{SESSION}-{seq}: {label}")
     try:
         result = fn(doc)
-        doc.commitTransaction()
-        _note_first_seq(doc, seq)
-        return result
+        doc.recompute()
+        diag = _diagnose(doc, before)
     except Exception:
         doc.abortTransaction()
+        doc.recompute()
         raise
+    if diag["new_errors"] and not allow_errors:
+        doc.abortTransaction()
+        doc.recompute()
+        cause = diag.get("probable_cause") or diag["new_errors"][0]
+        raise ModelError(
+            f"operazione '{label}' annullata: rende non valido {cause['label']} "
+            f"({cause.get('status', 'errore')}). Il modello e' tornato allo stato precedente.",
+            {"rolled_back": True, **diag})
+    doc.commitTransaction()
+    _note_first_seq(doc, seq)
+    if isinstance(result, dict):
+        notable = any(diag.get(k) for k in ("new_errors", "resolved", "persistent_errors",
+                                             "drawing_errors", "volumes_mm3"))
+        if notable:
+            result["recompute"] = diag
+        if diag["new_errors"]:
+            result["ok"] = False
+    return result
 
 
 def _try_signatures(fn, *variants):
@@ -545,7 +652,7 @@ def add_constraints(sketch, items):
     return _transaction("aggiungi vincoli", op)
 
 
-def set_datum(sketch, constraint, value):
+def set_datum(sketch, constraint, value, allow_errors=False):
     """Cambia il valore di un vincolo dimensionale (mm, oppure gradi per Angle)."""
     def op(doc):
         s = _obj(sketch)
@@ -564,7 +671,7 @@ def set_datum(sketch, constraint, value):
         doc.recompute()
         return {"ok": True, "constraint": idx, "name": c.Name or None, "old": old,
                 "new": _constraint_value(s.Constraints[idx]), "status": _sketch_report(s)}
-    return _transaction(f"quota {constraint}", op)
+    return _transaction(f"quota {constraint}", op, bool(allow_errors))
 
 
 def delete_constraints(sketch, constraints):
@@ -654,7 +761,8 @@ def pocket(sketch, length_mm=None, mode="length", symmetric=False, reversed=Fals
     return _feature("Pocket", sketch, length_mm, mode, symmetric, reversed, label)
 
 
-def edit_feature(feature, length_mm=None, mode=None, symmetric=None, reversed=None):
+def edit_feature(feature, length_mm=None, mode=None, symmetric=None, reversed=None,
+                 allow_errors=False):
     """Modifica pad o pocket esistenti; i parametri None restano invariati."""
     def op(doc):
         f = _obj(feature)
@@ -670,7 +778,7 @@ def edit_feature(feature, length_mm=None, mode=None, symmetric=None, reversed=No
         _apply_extrude(f, kind, length_mm, mode, symmetric, reversed)
         doc.recompute()
         return {"ok": bool(f.isValid()), "before": before, "after": _obj_info(f)}
-    return _transaction(f"modifica {feature}", op)
+    return _transaction(f"modifica {feature}", op, bool(allow_errors))
 
 
 def recompute():
@@ -906,7 +1014,7 @@ def get_parameters():
             "parameters": _list_parameters(doc)}
 
 
-def set_parameter(name, value, unit="mm", description=None):
+def set_parameter(name, value, unit="mm", description=None, allow_errors=False):
     """Crea o aggiorna un parametro nel foglio Parametri e ricalcola."""
     _check_param_name(name)
     content = _content(value, unit)
@@ -931,7 +1039,7 @@ def set_parameter(name, value, unit="mm", description=None):
         return {"ok": not errors, "parameter": name, "created": created, "old": old,
                 "new": {"value": _param_value(sh, cell), "unit": _param_unit(sh, cell)},
                 "used_by": _users(doc, name), "errors": errors, "volumes_mm3": volumes}
-    return _transaction(f"parametro {name}", op)
+    return _transaction(f"parametro {name}", op, bool(allow_errors))
 
 
 def link_to_parameter(object, target, expression):

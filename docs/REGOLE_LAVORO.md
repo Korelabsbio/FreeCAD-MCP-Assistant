@@ -28,6 +28,12 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   Dopo le quote controlla drawing_layout e fai screenshot con view="page";
   se le quote si sovrappongono usa move_dimension. Dopo un set_parameter che
   cambia gli ingombri richiama drawing_layout con scale="auto".
+- Se una risposta riporta rolled_back, l'operazione e' stata annullata perche'
+  rendeva non valido il modello: riporta la causa (probable_cause) e proponi la
+  correzione. Usa allow_errors solo per uno stato intermedio voluto, e correggilo
+  subito dopo.
+- Se una risposta e' cancelled (FreeCAD occupato) o running (operazione lunga),
+  controlla con status prima di riprovare.
 - In caso di errore fermati, riporta l'errore e proponi la correzione;
   non riprovare a caso.
 - Rispondi in italiano, in modo conciso.

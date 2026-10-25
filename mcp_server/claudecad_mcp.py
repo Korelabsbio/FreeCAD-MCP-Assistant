@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -45,66 +45,107 @@ mcp = _Server(
         "find_view_edges e add_dimension per le quote mirate. Dopo le quote e dopo ogni "
         "set_parameter che cambia gli ingombri controlla drawing_layout (problems) e fai "
         "screenshot(view='page', target=pagina): se le quote si sovrappongono usa "
-        "move_dimension, se le viste sono strette drawing_layout con scale='auto'."
+        "move_dimension, se le viste sono strette drawing_layout con scale='auto'. "
+        "Se un'operazione rende non valido il modello l'addon la annulla da solo "
+        "(rolled_back) e indica probable_cause: riporta l'errore e proponi la "
+        "correzione; usa allow_errors=true solo per uno stato intermedio voluto e "
+        "correggilo subito dopo. Le risposte riportano in 'recompute' errori nuovi, "
+        "risolti e gia' presenti. Se una risposta e' 'cancelled' (FreeCAD occupato) o "
+        "'running' (operazione lunga), usa status prima di riprovare: non ripetere "
+        "l'operazione alla cieca."
     ),
 )
 
 
-def _rpc():
-    return xmlrpc.client.ServerProxy(f"http://{HOST}:{PORT}", allow_none=True)
+# Limiti dell'addon (claudecad_rpc): attesa in coda 30 s, esecuzione 120 s,
+# 600 s per tavole ed export. Il collegamento aspetta un po' di piu', cosi' la
+# risposta "annullata" o "ancora in esecuzione" arriva sempre dall'addon.
+QUEUE_S = 30.0
+RUN_S = 120.0
+LONG_RUN_S = {"create_drawing": 600.0, "add_section": 600.0, "drawing_layout": 600.0,
+              "export_drawing": 600.0, "export": 600.0, "auto_dimension": 300.0,
+              "add_dimension": 300.0, "find_view_edges": 300.0, "screenshot": 300.0,
+              "check_interference": 300.0, "align_bodies": 300.0}
+DIRECT = ("status", "addon_version", "ping")  # rispondono senza passare dalla coda
 
 
-_version_ok = False
+class _Transport(xmlrpc.client.Transport):
+    def __init__(self, timeout):
+        super().__init__()
+        self._timeout = timeout
+
+    def make_connection(self, host):
+        conn = super().make_connection(host)
+        conn.timeout = self._timeout
+        return conn
+
+
+def _rpc(name="ping"):
+    if name in DIRECT:
+        timeout = 10.0
+    else:
+        timeout = QUEUE_S + LONG_RUN_S.get(name, RUN_S) + 15.0
+    return xmlrpc.client.ServerProxy(f"http://{HOST}:{PORT}", allow_none=True,
+                                     transport=_Transport(timeout))
+
+
+def _vkey(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except ValueError:
+        return (0,)
+
+
+def _addon_version():
+    """Versione dell'addon caricato. Dalla 0.6.2 risponde senza passare dalla coda;
+    con addon precedenti si usa version() (in coda)."""
+    try:
+        return _rpc("addon_version").addon_version()
+    except xmlrpc.client.Fault:
+        try:
+            return _rpc("version").version().get("addon")
+        except xmlrpc.client.Fault:
+            return "precedente alla 0.2.0"
 
 
 def _check_version():
-    """Alla prima chiamata verifica che FreeCAD abbia caricato l'addon della stessa
-    versione del server. Restituisce None se va bene, altrimenti un dict di errore."""
-    global _version_ok
-    if _version_ok:
+    """Prima di ogni chiamata (costa un'andata e ritorno locale): l'addon puo' essere
+    stato ricaricato dal pannello con una versione diversa. None se va bene."""
+    addon = _addon_version()
+    if addon == VERSION:
         return None
-    try:
-        addon = _rpc().version().get("addon")
-    except xmlrpc.client.Fault:
-        addon = "precedente alla 0.2.0"
-    if addon != VERSION:
-        def key(v):
-            try:
-                return tuple(int(x) for x in str(v).split("."))
-            except ValueError:
-                return (0,)
-        if key(addon) > key(VERSION):
-            fix = ("Il componente vecchio e' il SERVER MCP: chiudi l'app Claude con Quit "
-                   "(icona nell'area di notifica), chiudi eventuali processi python "
-                   "claudecad_mcp.py rimasti attivi, riapri l'app e usa una chat nuova.")
-        else:
-            fix = ("Il componente vecchio e' l'ADDON in FreeCAD: chiudi e riapri FreeCAD "
-                   "(carica l'addon solo all'avvio).")
-        return {"ok": False, "error": (
-            f"Versioni diverse: addon ClaudeCAD in FreeCAD {addon}, server MCP {VERSION}. "
-            f"{fix} Nessuna modifica e' stata fatta al modello.")}
-    _version_ok = True
-    return None
+    if _vkey(addon) > _vkey(VERSION):
+        fix = ("Il componente vecchio e' il SERVER MCP: chiudi l'app Claude con Quit "
+               "(icona nell'area di notifica), chiudi eventuali processi python "
+               "claudecad_mcp.py rimasti attivi, riapri l'app e usa una chat nuova.")
+    else:
+        fix = ("Il componente vecchio e' l'ADDON in FreeCAD: usa reload_addon (o il menu "
+               "del pannello 'Ricarica ClaudeCAD'), oppure chiudi e riapri FreeCAD.")
+    return {"ok": False, "error": (
+        f"Versioni diverse: addon ClaudeCAD in FreeCAD {addon}, server MCP {VERSION}. "
+        f"{fix} Nessuna modifica e' stata fatta al modello.")}
 
 
 def _call(name, *args):
-    global _version_ok
     try:
-        if name != "version":
+        if name not in ("version", "reload_addon") + DIRECT:
             mismatch = _check_version()
             if mismatch:
                 return mismatch
-        return getattr(_rpc(), name)(*args)
+        return getattr(_rpc(name), name)(*args)
     except ConnectionRefusedError:
-        _version_ok = False  # FreeCAD riavviato: ricontrolla alla prossima chiamata
         return {"ok": False, "error": (
             f"FreeCAD non raggiungibile su {HOST}:{PORT}. "
             "Verifica che FreeCAD sia aperto e che la Report view mostri "
             "'ClaudeCAD: RPC avviato'.")}
+    except TimeoutError:
+        return {"ok": False, "error": (
+            f"nessuna risposta da FreeCAD per '{name}': usa status per vedere se e' occupato")}
     except xmlrpc.client.Fault as f:
         return {"ok": False, "error": (
             f"errore RPC su '{name}': {f.faultString}. "
-            f"Possibile addon non aggiornato alla versione {VERSION}: riavvia FreeCAD.")}
+            f"Possibile addon non aggiornato alla versione {VERSION}: usa reload_addon "
+            "o riavvia FreeCAD.")}
     except OSError as e:
         return {"ok": False, "error": f"errore di comunicazione con FreeCAD: {e}"}
 
@@ -193,10 +234,12 @@ def add_constraints(sketch: str, items: list[dict]) -> str:
 
 
 @mcp.tool()
-def set_datum(sketch: str, constraint: str, value: float) -> str:
+def set_datum(sketch: str, constraint: str, value: float, allow_errors: bool = False) -> str:
     """Cambia il valore di un vincolo dimensionale, per nome (es. "larghezza")
-    o per indice ("3"). mm per le distanze, gradi per Angle."""
-    return _out(_call("set_datum", sketch, constraint, value))
+    o per indice ("3"). mm per le distanze, gradi per Angle.
+    Se la modifica rende non valido il modello viene annullata (rolled_back);
+    allow_errors=true la mantiene (stato intermedio voluto)."""
+    return _out(_call("set_datum", sketch, constraint, value, allow_errors))
 
 
 @mcp.tool()
@@ -242,10 +285,13 @@ def pocket(sketch: str, length_mm: float | None = None, mode: str = "length",
 
 @mcp.tool()
 def edit_feature(feature: str, length_mm: float | None = None, mode: str | None = None,
-                 symmetric: bool | None = None, reversed: bool | None = None) -> str:
+                 symmetric: bool | None = None, reversed: bool | None = None,
+                 allow_errors: bool = False) -> str:
     """Modifica un Pad o Pocket esistente; i parametri omessi restano invariati.
-    Restituisce i parametri prima e dopo."""
-    return _out(_call("edit_feature", feature, length_mm, mode, symmetric, reversed))
+    Restituisce i parametri prima e dopo. Se la modifica rende non valido il
+    modello viene annullata; allow_errors=true la mantiene."""
+    return _out(_call("edit_feature", feature, length_mm, mode, symmetric, reversed,
+                      allow_errors))
 
 
 @mcp.tool()
@@ -295,12 +341,14 @@ def screenshot(view: str = "isometric", target: str | None = None,
 
 @mcp.tool()
 def set_parameter(name: str, value: float, unit: str = "mm",
-                  description: str | None = None) -> str:
+                  description: str | None = None, allow_errors: bool = False) -> str:
     """Crea o aggiorna un parametro nel foglio Parametri e ricalcola il modello.
     unit: "mm", "deg" o "" (numero puro). Restituisce valore precedente e nuovo,
     quote che lo usano, errori e volumi aggiornati. E' il modo per cambiare una
-    quota collegata."""
-    return _out(_call("set_parameter", name, value, unit, description))
+    quota collegata. Se il nuovo valore rende non valido il modello la modifica
+    viene annullata (rolled_back, con errori e causa probabile); allow_errors=true
+    la mantiene, per esempio quando due parametri vanno cambiati in sequenza."""
+    return _out(_call("set_parameter", name, value, unit, description, allow_errors))
 
 
 @mcp.tool()
@@ -644,6 +692,38 @@ def export_drawing(page: str, path: str, overwrite: bool = False) -> str:
     """Esporta la tavola in PDF (.pdf), SVG (.svg) o DXF (.dxf) secondo l'estensione.
     path relativo alla cartella di lavoro; non sovrascrive senza overwrite=true."""
     return _out(_call("export_drawing", page, path, overwrite))
+
+
+# ------------------------------------------------------------ robustezza (0.6.2)
+
+@mcp.tool()
+def status(call_id: int | None = None) -> str:
+    """Stato dell'addon senza passare dalla coda di FreeCAD (risponde anche quando
+    FreeCAD e' occupato): versione, se la GUI risponde, operazione in corso e da
+    quanto, chiamate in coda, esito delle ultime 10 chiamate, limiti di tempo.
+    call_id: legge il risultato di un'operazione che aveva superato il limite di
+    tempo (risposta 'running')."""
+    res = _call("status", call_id)
+    if isinstance(res, dict):
+        res["server"] = VERSION
+    return _out(res)
+
+
+@mcp.tool()
+def reload_addon() -> str:
+    """Ricarica l'addon in FreeCAD (operazioni, tavole, pannello) dopo un
+    aggiornamento, senza chiudere FreeCAD ne' i documenti. Rifiutata se FreeCAD
+    sta eseguendo altro. Il piano e l'annullamento dei passi restano validi.
+    Se dopo la ricarica la versione dell'addon e' diversa da quella del server,
+    va riavviata l'app Claude (Quit) per caricare il server nuovo."""
+    res = _call("reload_addon")
+    if isinstance(res, dict) and res.get("ok"):
+        res["server"] = VERSION
+        if res.get("new_version") != VERSION:
+            res["warning_server"] = (
+                f"addon {res.get('new_version')} e server {VERSION} diversi: chiudi l'app "
+                "Claude con Quit, riaprila e usa una chat nuova")
+    return _out(res)
 
 
 def main():
