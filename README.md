@@ -6,9 +6,10 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.6.3**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.6.4**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
-con e senza GUI, su FreeCAD 1.1.3 per Linux.
+con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
+nella vista frontale).
 
 ## Contenuto
 
@@ -201,6 +202,34 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
 - Gli oggetti TechDraw non provocano l'annullamento (con la GUI il loro stato
   può essere transitorio): i loro errori sono riportati in `drawing_errors`.
 
+## Tempi di risposta e tavole con molte quote (0.6.4)
+
+Misure su un albero con 11 quote nella vista frontale (FreeCAD 1.1.3, GUI):
+
+- **Ricalcolo di una vista con quote.** Ricalcolare una vista ricalcola anche
+  tutte le sue quote: circa 28 s con 11 quote, contro 0,1 s senza quote.
+  Basta assegnare a una vista posizione o scala, *anche con lo stesso valore*, per
+  segnarla da ricalcolare. Fino alla 0.6.3 ogni `add_dimension` riassegnava scala e
+  posizioni (reimpaginazione) e richiedeva circa 40 s; dalla 0.6.4 si assegna solo
+  ciò che cambia e dopo le quote **le viste non vengono spostate**: se servono più
+  spazio, la risposta contiene `layout_warning` con i problemi e
+  `drawing_layout(page, "same")` riposiziona le viste a scala invariata.
+  Risultato: `add_dimension` 0,2–0,4 s, `auto_dimension` 0,5 s.
+- **Limite dell'app Claude.** L'app smette di aspettare uno strumento dopo circa
+  60 s (oltre i 30 s non è affidabile). Durante un ricalcolo lungo FreeCAD esegue
+  codice C++ senza rilasciare il lock di Python: l'addon non può rispondere finché
+  non ha finito, nemmeno a `status`. Il limite è quindi nel **server MCP** (processo
+  separato): ogni chiamata parte in un thread e, se dopo 30 s non è finita, lo
+  strumento risponde `running` con un `ticket`; la chiamata prosegue e
+  `status(ticket)` aspetta fino a 25 s e ne restituisce il risultato. Se FreeCAD
+  è occupato, `status` lo dice nel campo `freecad`.
+- Ogni risultato riporta `elapsed_s`; le operazioni oltre 5 s sono scritte nella
+  Report view.
+- La squadratura di una tavola creata su un altro PC (percorso inesistente) viene
+  letta dalla copia inclusa nel documento o dal modello con lo stesso nome.
+- `delete_drawing` non cancella più i dati di impaginazione: dopo un undo la tavola
+  ripristinata resta utilizzabile.
+
 ## Limiti emersi su un pezzo complesso (0.6.3)
 
 - **Spigoli degeneri.** Dove più raccordi si incontrano in un vertice OpenCascade
@@ -314,8 +343,10 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`233/233 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
-42 tavole, 14 filettature e quote, 21 robustezza, 13 limiti 0.6.3). I test della coda usano un server
+`239/239 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
+42 tavole, 16 filettature e quote, 23 robustezza, 15 limiti 0.6.3–0.6.4).
+Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
+eseguito anche dall'installer con il Python del venv. I test della coda usano un server
 sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga
 rifiutato. Il pannello grafico non è coperto: va provato a mano.
 

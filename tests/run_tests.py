@@ -847,14 +847,21 @@ def run_drawing_threads():
     check("dopo undo la quota torna nella prima fila libera",
           near(App.ActiveDocument.getObject(dy2["dimension"]).X.Value, pos[0]) and near(dy2["value"], 44),
           (pos, App.ActiveDocument.getObject(dy2["dimension"]).X.Value))
-    lay = o.drawing_layout(page)
-    check("impaginazione senza problemi dopo le quote", lay["problems"] == [], lay["problems"])
+    lay = o.drawing_layout(page, "same")
+    check("impaginazione senza problemi dopo drawing_layout 'same'", lay["problems"] == [],
+          lay["problems"])
 
     # tre quote verticali sul lato destro: lo spazio verso la vista accanto cresce
     before = {v["name"]: v["box"] for v in lay["views"]}
+    tv_ = App.ActiveDocument.getObject(top)
+    pos_before = (tv_.X.Value, tv_.Y.Value)
+    warn = None
     for _ in range(3):
-        o.add_dimension(top, "DistanceY", [right[0]["id"], right[1]["id"]])
-    lay2 = o.drawing_layout(page)
+        warn = o.add_dimension(top, "DistanceY", [right[0]["id"], right[1]["id"]]).get("layout_warning") or warn
+    check("add_dimension non sposta le viste (0.6.4)",
+          (tv_.X.Value, tv_.Y.Value) == pos_before, ((tv_.X.Value, tv_.Y.Value), pos_before))
+    check("quote che chiedono spazio: avviso con i problemi", warn and warn["problems"], warn)
+    lay2 = o.drawing_layout(page, "same")
     after = {v["name"]: v["box"] for v in lay2["views"]}
     iso = views["Isometric"]
     gap = after[iso][0] - after[top][2] if after[iso][0] > after[top][2] else None
@@ -990,6 +997,25 @@ def run_robustness():
     check("storico delle chiamate in status",
           any(h["name"] == "slow_test_op" for h in s2["history"]), s2["history"])
     check("addon_version risponde senza coda", proxy.addon_version() == o.VERSION)
+    check("durata dell'operazione nel risultato (elapsed_s)",
+          (s2.get("result") or {}).get("elapsed_s", 0) >= 0.9, s2.get("result"))
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("r", rpc._in_main("slow_test_op")()))
+    t.start()
+    got = {}
+    def poll():
+        while "r" not in out:
+            time.sleep(0.02)
+        t0 = time.time()
+        got["s"] = proxy.status(out["r"]["call_id"], 3)
+        got["dt"] = time.time() - t0
+    pt = threading.Thread(target=poll)
+    pt.start()
+    while pt.is_alive():
+        rpc._drain()
+        time.sleep(0.02)
+    check("status(call_id, wait_s) aspetta la fine dell'operazione e la restituisce",
+          (got["s"].get("result") or {}).get("slow") is True and got["dt"] < 2.5, (got.get("dt"), got["s"].get("result")))
 
     # --- ricarica
     seq_before = claudecad_state.next_seq[0]
@@ -1093,7 +1119,7 @@ def run_limits_063():
     lay = o.drawing_layout(d["page"])
     check("molte quote: la scala resta quella iniziale", lay["scale"] == scale0, (lay["scale"], scale0))
     check("quote che non entrano: avviso invece del cambio di scala",
-          "layout_warning" in last and "NON" in last["layout_warning"], last.get("layout_warning"))
+          "layout_warning" in last and "NON" in last["layout_warning"]["advice"], last.get("layout_warning"))
 
     # nomi e visibilita'
     pad = [x.Name for x in App.ActiveDocument.Objects if x.TypeId == "PartDesign::Pad"][0]
@@ -1118,6 +1144,24 @@ def run_limits_063():
           (left, dd))
     o.undo(1)
     check("delete_drawing annullabile", App.ActiveDocument.getObject(page) is not None)
+
+    # 0.6.4: squadratura spostata (tavola creata su un altro PC) e viste non toccate
+    import claudecad_drawing as dr
+    pg = App.ActiveDocument.getObject(page)
+    from types import SimpleNamespace as NS
+    win = r"C:\Program Files\FreeCAD 1.1\data\Mod\TechDraw\Templates\ISO\A4_Landscape_ISO5457_minimal.svg"
+    fake = NS(Name="Finta", Template=NS(Template=win, PageResult=pg.Template.PageResult))
+    fake2 = NS(Name="Finta", Template=NS(Template=win, PageResult=""))
+    p1, p2 = dr._page_template_path(fake), dr._page_template_path(fake2)
+    check("percorso della squadratura di un altro PC: copia nel documento o modello omonimo",
+          os.path.exists(p1) and os.path.basename(p2) == "A4_Landscape_ISO5457_minimal.svg", (p1, p2))
+    spec = dr._load(App.ActiveDocument, pg)
+    dr._layout(App.ActiveDocument, pg, spec, spec["scale"])
+    App.ActiveDocument.recompute()
+    dr._layout(App.ActiveDocument, pg, spec, spec["scale"])
+    touched = [x.Name for x in App.ActiveDocument.Objects
+               if x.TypeId.startswith("TechDraw::DrawProj") and "Touched" in x.State]
+    check("reimpaginazione identica: nessuna vista segnata da ricalcolare", not touched, touched)
 
 
 try:

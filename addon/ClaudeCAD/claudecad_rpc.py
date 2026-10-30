@@ -4,12 +4,15 @@ Le richieste arrivano su thread di rete (un thread per richiesta); ogni chiamata
 viene messa in coda ed eseguita dal thread principale tramite un QTimer, perche'
 documento e GUI di FreeCAD non sono thread-safe.
 
-Due limiti di tempo distinti (0.6.2):
+Due limiti di tempo distinti:
 - attesa in coda: se FreeCAD non inizia l'operazione entro QUEUE_TIMEOUT_S la
   chiamata viene annullata davvero (non verra' eseguita dopo);
-- esecuzione: se un'operazione gia' iniziata supera il suo limite, la risposta
-  dice "ancora in esecuzione" con un numero di chiamata; il risultato si legge
-  poi con status(call_id).
+- esecuzione: limite di sicurezza RUN_TIMEOUT_S; oltre, la risposta dice "ancora in
+  esecuzione" con un numero di chiamata e il risultato si legge con
+  status(call_id, wait_s).
+Il limite di circa 60 s dell'app Claude e' gestito dal server MCP (processo
+separato), perche' durante un ricalcolo lungo FreeCAD esegue C++ senza rilasciare
+il lock di Python e questo modulo non puo' rispondere finche' non ha finito.
 
 status e addon_version rispondono dal thread di rete, anche con FreeCAD occupato.
 Questo modulo non viene ricaricato da reload_addon: le sue modifiche richiedono
@@ -32,14 +35,11 @@ import FreeCAD as App
 
 HOST = "127.0.0.1"
 PORT = 9877
-QUEUE_TIMEOUT_S = 30.0
-RUN_TIMEOUT_S = 120.0
-RUN_TIMEOUTS = {  # operazioni lunghe: tavole (linee nascoste), export, screenshot
-    "create_drawing": 600.0, "add_section": 600.0, "drawing_layout": 600.0,
-    "export_drawing": 600.0, "auto_dimension": 300.0, "add_dimension": 300.0,
-    "find_view_edges": 300.0, "screenshot": 300.0, "export": 600.0,
-    "check_interference": 300.0, "align_bodies": 300.0,
-}
+QUEUE_TIMEOUT_S = 10.0
+RUN_TIMEOUT_S = 900.0     # limite di sicurezza (il limite verso l'app sta nel server MCP)
+MAX_WAIT_S = 25.0         # attesa massima di status(call_id, wait_s)
+RUN_TIMEOUTS = {}         # eccezioni per nome (usate dai test)
+SLOW_LOG_S = 5.0          # operazioni piu' lunghe: scritte nella Report view
 HEARTBEAT_STALE_S = 2.0
 HISTORY = 10
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -50,7 +50,7 @@ _lock = threading.Lock()
 _ids = itertools.count(1)
 _state = {"current": None, "heartbeat": time.time(), "busy_since": None}
 _history = collections.deque(maxlen=HISTORY)   # chiamate concluse (riassunto)
-_results = collections.OrderedDict()           # risultati arrivati dopo il limite
+_late = collections.OrderedDict()              # chiamate oltre il limite, per call_id
 _server = None
 _thread = None
 _timer = None
@@ -127,12 +127,14 @@ def _drain():
             with _lock:
                 c.state = "done"
                 c.finished = time.time()
+                dt = c.finished - c.started
+                if isinstance(c.result, dict):
+                    c.result.setdefault("elapsed_s", round(dt, 2))
                 _state["current"] = None
                 _history.append(_summary(c))
-                if c.late:
-                    _results[c.id] = c.result
-                    while len(_results) > HISTORY:
-                        _results.popitem(last=False)
+            if dt >= SLOW_LOG_S:
+                App.Console.PrintMessage(f"ClaudeCAD: '{c.name}' (chiamata {c.id}) ha "
+                                         f"impiegato {dt:.1f} s\n")
             _state["heartbeat"] = time.time()
             c.done_ev.set()
 
@@ -158,14 +160,18 @@ def submit(name, fn, args, queue_timeout=None, run_limit=None):
                     "status": status()}
         c.started_ev.wait()
     rl = run_timeout(name) if run_limit is None else run_limit
-    remaining = rl - (time.time() - c.started)
+    remaining = rl - (time.time() - c.queued)  # il tempo in coda conta nel limite
     if not c.done_ev.wait(max(remaining, 0.0)):
         with _lock:
             if c.state != "done":
                 c.late = True
+                _late[c.id] = c
+                while len(_late) > HISTORY:
+                    _late.popitem(last=False)
                 return {"ok": False, "running": True, "call_id": c.id,
-                        "error": (f"'{name}' e' ancora in esecuzione dopo {rl:g} s: "
-                                  f"il risultato si legge con status(call_id={c.id})")}
+                        "error": (f"'{name}' e' ancora in esecuzione dopo {rl:g} s e prosegue "
+                                  f"in FreeCAD: leggi il risultato con status(call_id={c.id}), "
+                                  "che aspetta fino a 25 s; NON ripetere l'operazione")}
     return c.result
 
 
@@ -180,8 +186,13 @@ def _busy_text():
     return "FreeCAD risponde: riprova."
 
 
-def status(call_id=None):
-    """Dal thread di rete: non passa dalla coda."""
+def status(call_id=None, wait_s=0):
+    """Dal thread di rete: non passa dalla coda. Con call_id e wait_s aspetta fino
+    a wait_s secondi (massimo MAX_WAIT_S) che la chiamata finisca."""
+    if call_id is not None and wait_s:
+        c = _late.get(int(call_id))
+        if c is not None:
+            c.done_ev.wait(min(float(wait_s), MAX_WAIT_S))
     with _lock:
         cur = _state["current"]
         age = time.time() - _state["heartbeat"]
@@ -193,18 +204,21 @@ def status(call_id=None):
             "current": _summary(cur) if cur is not None else None,
             "queued": _queue.qsize(),
             "history": list(_history),
-            "limits": {"queue_s": QUEUE_TIMEOUT_S, "run_s": RUN_TIMEOUT_S,
-                       "long_run_s": RUN_TIMEOUTS},
+            "limits": {"queue_s": QUEUE_TIMEOUT_S, "response_s": RUN_TIMEOUT_S,
+                       "status_wait_max_s": MAX_WAIT_S},
         }
         if call_id is not None:
             cid = int(call_id)
-            if cid in _results:
-                res["result"] = _results[cid]
-            elif cur is not None and cur.id == cid:
-                res["result"] = {"running": True, "run_s": round(time.time() - cur.started, 1)}
+            c = _late.get(cid)
+            if c is not None and c.state == "done":
+                res["result"] = c.result
+            elif c is not None:
+                res["result"] = {"running": True,
+                                 "run_s": round(time.time() - (c.started or c.queued), 1),
+                                 "note": "ancora in esecuzione: richiama status con wait_s"}
             else:
                 res["result"] = None
-                res["note"] = "risultato non disponibile (chiamata sconosciuta o gia' letta)"
+                res["note"] = "chiamata sconosciuta (numero sbagliato o troppo vecchia)"
     if not res["gui_responsive"]:
         res["busy"] = _busy_text()
     return res

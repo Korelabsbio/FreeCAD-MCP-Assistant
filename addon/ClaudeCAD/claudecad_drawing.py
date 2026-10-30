@@ -235,6 +235,22 @@ def _template_frames(path):
     return w, h, frame, title
 
 
+def _page_template_path(page):
+    """File SVG della squadratura. Template e' il percorso sul PC dove la tavola e'
+    stata creata: su un altro PC o dopo una reinstallazione puo' non esistere.
+    Si usano allora la copia inclusa nel documento (PageResult) o il modello con lo
+    stesso nome nella cartella dei modelli di questa installazione."""
+    t = page.Template
+    candidates = [getattr(t, "Template", ""), getattr(t, "PageResult", "")]
+    base = os.path.basename(str(getattr(t, "Template", "")).replace("\\", "/"))
+    if base:
+        candidates.append(os.path.join(TEMPLATE_DIR, base))
+    for c in candidates:
+        if c and os.path.exists(c):
+            return c
+    raise FileNotFoundError(f"squadratura della pagina {page.Name} non trovata ({base})")
+
+
 def _usable_area(path):
     """Rettangolo utile in coordinate di pagina (x0, y0, x1, y1): l'area di disegno
     senza la fascia orizzontale occupata dal cartiglio."""
@@ -285,7 +301,7 @@ def _view_size(v):
 
 def _grid(doc, page, cells, scale=None):
     """Scala e centri di colonne e righe per un insieme di celle {vista: (c, r)}."""
-    path = page.Template.Template
+    path = _page_template_path(page)
     x0, y0, x1, y1 = _usable_area(path)
     sizes = {name: _view_size(doc.getObject(name)) for name in cells}
     cols = sorted({c for c, r in cells.values()})
@@ -366,22 +382,42 @@ def _layout(doc, page, spec, scale=None):
         old = v.getScale()
         if old > 0 and abs(old - s) > 1e-9:
             _rescale_dims(page, v, old, s)
-    group.AutoDistribute = False
-    group.ScaleType = "Custom"
-    group.Scale = s
+    # Ogni assegnazione, anche con lo stesso valore, segna la vista da ricalcolare;
+    # il ricalcolo di una vista ricalcola anche tutte le sue quote, e su un pezzo con
+    # molte quote costa decine di secondi. Si assegna solo cio' che cambia.
+    _set(group, "AutoDistribute", False)
+    _set(group, "ScaleType", "Custom")
+    _set(group, "Scale", s)
     front = cells[spec["front"]]
     gx, gy = cx[front[0]], cy[front[1]]
-    group.X, group.Y = gx, gy
+    _set(group, "X", gx)
+    _set(group, "Y", gy)
     for name, (c, r) in cells.items():
         v = views[name]
         if v in group.Views:
-            v.X, v.Y = cx[c] - gx, cy[r] - gy
+            _set(v, "X", cx[c] - gx)
+            _set(v, "Y", cy[r] - gy)
         else:
-            v.ScaleType = "Custom"
-            v.Scale = s
-            v.X, v.Y = cx[c], cy[r]
+            _set(v, "ScaleType", "Custom")
+            _set(v, "Scale", s)
+            _set(v, "X", cx[c])
+            _set(v, "Y", cy[r])
     spec["scale"] = s
     return s, fit
+
+
+def _set(obj, prop, value):
+    """Assegna solo se il valore cambia (vedi _layout)."""
+    cur = getattr(obj, prop)
+    cur = getattr(cur, "Value", cur)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) \
+            and isinstance(cur, (int, float)) and not isinstance(cur, bool):
+        if abs(float(cur) - float(value)) <= 1e-6:
+            return False
+    elif cur == value:
+        return False
+    setattr(obj, prop, value)
+    return True
 
 
 def _dim_view(d):
@@ -494,7 +530,7 @@ def _kind(v):
 
 
 def _layout_report(doc, page, spec):
-    x0, y0, x1, y1 = _usable_area(page.Template.Template)
+    x0, y0, x1, y1 = _usable_area(_page_template_path(page))
     boxes = _view_boxes(doc, spec)
     problems = []
     for n, (a, b, c, d) in boxes.items():
@@ -705,7 +741,8 @@ def _edge_info(i, e, visible):
         info["kind"] = "line"
         info["p1"], info["p2"] = o._xy(a), o._xy(b)
         dx, dy = abs(b.x - a.x), abs(b.y - a.y)
-        info["orientation"] = ("horizontal" if dy < 1e-6 else "vertical" if dx < 1e-6
+        tol = max(1e-6, 1e-5 * max(dx, dy))
+        info["orientation"] = ("horizontal" if dy < tol else "vertical" if dx < tol
                                else "oblique")
     elif kind == "Circle" and pts:
         closed = len(pts) < 2 or (pts[0] - pts[-1]).Length < 1e-6
@@ -887,7 +924,7 @@ def add_dimension(view, type, refs, label=None):
             d.FormatSpec = thread["thread"]
             _thread_arc(v, einfo, thread["nominal"])
         doc.recompute()
-        layout_warning = _relayout(doc, page)
+        layout_warning = _check_layout(doc, page)
         doc.recompute()
         return d, layout_warning
 
@@ -1056,19 +1093,21 @@ def _center_vertex(v, center):
     return ref
 
 
-LAYOUT_FULL = ("le quote non entrano nel foglio alla scala {scale}: la scala NON e' stata "
-               "cambiata. Riduci le quote, oppure usa drawing_layout con una scala piu' "
-               "piccola, oppure un foglio piu' grande (A3)")
+LAYOUT_ADVICE = ("le quote chiedono piu' spazio o escono dall'area utile: le viste NON sono "
+                 "state spostate. drawing_layout(page, 'same') riposiziona le viste a scala "
+                 "invariata (su pezzi con molte quote puo' richiedere tempo); in alternativa "
+                 "move_dimension, una scala piu' piccola o un foglio A3")
 
 
-def _relayout(doc, page):
-    """Dopo nuove quote: riposiziona le viste per fare spazio alle quote, a scala
-    invariata (0.6.3: la scala cambia solo su richiesta, con drawing_layout).
-    Restituisce None se tutto entra, altrimenti il testo dell'avviso."""
+def _check_layout(doc, page):
+    """Dopo nuove quote: nessuno spostamento automatico delle viste (spostare una
+    vista la ricalcola insieme a tutte le sue quote). Restituisce None se la tavola
+    non ha problemi, altrimenti avviso e problemi."""
     spec = _load(doc, page)
-    s, fit = _layout(doc, page, spec, spec.get("scale"))
-    _save(doc, page, spec)
-    return None if fit else LAYOUT_FULL.format(scale=_scale_text(s))
+    problems = _layout_report(doc, page, spec)["problems"]
+    if not problems:
+        return None
+    return {"advice": LAYOUT_ADVICE, "problems": problems}
 
 
 def _refresh_page(page):
@@ -1180,7 +1219,7 @@ def auto_dimension(view, arcs=False, include_concentric=False):
                     d.FormatSpec = f"{len(ids)}× " + d.FormatSpec
                 made.append((d, "radius", len(ids), r))
         doc.recompute()
-        layout_warning = _relayout(doc, page)
+        layout_warning = _check_layout(doc, page)
         doc.recompute()
         return made, layout_warning
 
@@ -1255,33 +1294,39 @@ def add_section(view, direction="right", origin=None, label="A"):
 def _update_scale_field(page, s):
     texts = dict(page.Template.EditableTexts)
     k = _field_key(texts, "scale")
-    if k:
+    if k and texts[k] != _scale_text(s):
         texts[k] = _scale_text(s)
         page.Template.EditableTexts = texts
 
 
 def drawing_layout(page, scale=None):
     """Senza scale: descrive l'impaginazione e i problemi (viste fuori area o
-    sovrapposte). Con scale ('auto' o '1:2'): reimpagina con quella scala."""
+    sovrapposte). Con scale ('auto', '1:2' o 'same' = scala attuale): reimpagina."""
     p = _page(page)
     doc = o._doc()
     spec = _load(doc, p)
     if scale is None:
         return {"ok": True, "page": p.Name, **_layout_report(doc, p, spec)}
-    fixed = _parse_scale(scale)
+    same = str(scale).strip().lower() == "same"
+    fixed = spec.get("scale") if same else _parse_scale(scale)
+    old_scale = spec.get("scale")
 
     def op(doc):
         sp = _load(doc, p)
-        sp["scale_fixed"] = fixed
+        if not same:
+            sp["scale_fixed"] = fixed
         s, fit = _layout(doc, p, sp, fixed)
-        sp["dims"] = sp.get("dims", {})
         _save(doc, p, sp)
         _update_scale_field(p, s)
         doc.recompute()
         return sp, fit
 
     spec, fit = o._transaction("Impaginazione", op)
-    _refresh_views([doc.getObject(n) for n in spec["cells"]])
+    views = [doc.getObject(n) for n in spec["cells"]]
+    if old_scale is None or abs(old_scale - spec["scale"]) > 1e-9:
+        _refresh_views(views)  # scala cambiata: geometria da ricalcolare
+    else:
+        _wait_views(views)
     return {"ok": True, "page": p.Name, "fits": fit, **_layout_report(doc, p, spec)}
 
 
@@ -1389,9 +1434,8 @@ def delete_drawing(page):
         doc.removeObject(page_name)
         if tpl_name and doc.getObject(tpl_name) is not None:
             doc.removeObject(tpl_name)
-        meta = dict(doc.Meta)
-        meta.pop(META + page_name, None)
-        doc.Meta = meta
+        # i dati di impaginazione in Meta restano: Meta non segue l'undo, e dopo un
+        # undo la tavola ripristinata deve restare utilizzabile
         return {"ok": True, "page": page_name, "label": label, "removed": names}
 
     return o._transaction(f"elimina tavola {page}", op)

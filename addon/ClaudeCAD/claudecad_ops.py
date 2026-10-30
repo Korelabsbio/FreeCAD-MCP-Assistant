@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 
 EXPORTED = [
     "version",

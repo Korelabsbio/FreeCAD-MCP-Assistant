@@ -296,6 +296,16 @@ if (-not $Uninstall -and -not $SkipTests) {
             $fails | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
             Warn "test non tutti superati ($summary): manda l'output completo di tests\run_tests.py"
         }
+        if (Test-Path $VenvPy) {
+            $global:LASTEXITCODE = 0
+            $res2 = & $VenvPy (Join-Path $Repo "tests\test_mcp_server.py") 2>&1 | Out-String
+            $summary2 = ([regex]::Match($res2, "(\d+/\d+ test superati)")).Groups[1].Value
+            if ($LASTEXITCODE -eq 0) { Ok "server MCP: $summary2" }
+            else {
+                ($res2 -split "`n") | Where-Object { $_ -match "^FAIL" } | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
+                Warn "test del server MCP non superati ($summary2): manda l'output di tests\test_mcp_server.py"
+            }
+        }
     }
 }
 

@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -51,24 +51,47 @@ mcp = _Server(
         "correzione; usa allow_errors=true solo per uno stato intermedio voluto e "
         "correggilo subito dopo. Le risposte riportano in 'recompute' errori nuovi, "
         "risolti e gia' presenti. Se una risposta e' 'cancelled' (FreeCAD occupato) o "
-        "'running' (operazione lunga), usa status prima di riprovare: non ripetere "
-        "l'operazione alla cieca. A fine lavoro nascondi i piani di riferimento "
+        "'running' (operazione lunga, prosegue in FreeCAD), usa status(ticket) finche' "
+        "arriva il risultato: non ripetere l'operazione. A fine lavoro nascondi i piani di riferimento "
         "(set_visibility) e, se una feature ora descrive altro, rinominala "
         "(rename_object)."
     ),
 )
 
 
-# Limiti dell'addon (claudecad_rpc): attesa in coda 30 s, esecuzione 120 s,
-# 600 s per tavole ed export. Il collegamento aspetta un po' di piu', cosi' la
-# risposta "annullata" o "ancora in esecuzione" arriva sempre dall'addon.
-QUEUE_S = 30.0
-RUN_S = 120.0
-LONG_RUN_S = {"create_drawing": 600.0, "add_section": 600.0, "drawing_layout": 600.0,
-              "export_drawing": 600.0, "export": 600.0, "auto_dimension": 300.0,
-              "add_dimension": 300.0, "find_view_edges": 300.0, "screenshot": 300.0,
-              "check_interference": 300.0, "align_bodies": 300.0}
+# L'app Claude smette di aspettare uno strumento dopo circa 60 s (non
+# configurabile, e oltre i 30 s non e' affidabile). Non basta un limite dentro
+# FreeCAD: durante un ricalcolo lungo (per esempio una vista con molte quote)
+# FreeCAD esegue codice C++ senza rilasciare il lock di Python, e l'addon non
+# puo' rispondere a nulla finche' non ha finito. Per questo il limite sta qui, nel
+# server MCP, che e' un processo separato: ogni chiamata parte in un thread; se
+# entro RESPOND_S non e' finita, lo strumento risponde subito "running" con un
+# ticket e la chiamata prosegue; status(ticket) ne legge il risultato.
+import concurrent.futures  # noqa: E402
+import itertools  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+RESPOND_S = 30.0        # risposta allo strumento entro questo tempo
+TICKET_WAIT_S = 25.0    # attesa massima di status(ticket)
 DIRECT = ("status", "addon_version", "ping")  # rispondono senza passare dalla coda
+_tickets = {}           # ticket -> (nome, future, inizio)
+_ticket_ids = itertools.count(1)
+_tickets_lock = threading.Lock()
+
+
+def _submit(fn, *args):
+    """Come un ThreadPoolExecutor, ma con thread daemon: una chiamata rimasta appesa
+    a FreeCAD non impedisce la chiusura del server MCP."""
+    fut = concurrent.futures.Future()
+
+    def run():
+        try:
+            fut.set_result(fn(*args))
+        except BaseException as e:  # noqa: BLE001
+            fut.set_exception(e)
+    threading.Thread(target=run, daemon=True).start()
+    return fut
 
 
 class _Transport(xmlrpc.client.Transport):
@@ -82,11 +105,9 @@ class _Transport(xmlrpc.client.Transport):
         return conn
 
 
-def _rpc(name="ping"):
-    if name in DIRECT:
-        timeout = 10.0
-    else:
-        timeout = QUEUE_S + LONG_RUN_S.get(name, RUN_S) + 15.0
+def _rpc(name="ping", timeout=None):
+    if timeout is None:
+        timeout = 5.0 if name in DIRECT else 3600.0
     return xmlrpc.client.ServerProxy(f"http://{HOST}:{PORT}", allow_none=True,
                                      transport=_Transport(timeout))
 
@@ -105,15 +126,19 @@ def _addon_version():
         return _rpc("addon_version").addon_version()
     except xmlrpc.client.Fault:
         try:
-            return _rpc("version").version().get("addon")
+            return _rpc("version", 30.0).version().get("addon")
         except xmlrpc.client.Fault:
             return "precedente alla 0.2.0"
 
 
 def _check_version():
     """Prima di ogni chiamata (costa un'andata e ritorno locale): l'addon puo' essere
-    stato ricaricato dal pannello con una versione diversa. None se va bene."""
-    addon = _addon_version()
+    stato ricaricato dal pannello con una versione diversa. None se va bene o se
+    FreeCAD e' troppo occupato per rispondere (la chiamata andra' comunque in coda)."""
+    try:
+        addon = _addon_version()
+    except TimeoutError:
+        return None
     if addon == VERSION:
         return None
     if _vkey(addon) > _vkey(VERSION):
@@ -128,21 +153,19 @@ def _check_version():
         f"{fix} Nessuna modifica e' stata fatta al modello.")}
 
 
-def _call(name, *args):
+def _errors(name, fn):
+    """Esegue fn traducendo gli errori di comunicazione in risultati."""
     try:
-        if name not in ("version", "reload_addon") + DIRECT:
-            mismatch = _check_version()
-            if mismatch:
-                return mismatch
-        return getattr(_rpc(name), name)(*args)
+        return fn()
     except ConnectionRefusedError:
         return {"ok": False, "error": (
             f"FreeCAD non raggiungibile su {HOST}:{PORT}. "
             "Verifica che FreeCAD sia aperto e che la Report view mostri "
             "'ClaudeCAD: RPC avviato'.")}
     except TimeoutError:
-        return {"ok": False, "error": (
-            f"nessuna risposta da FreeCAD per '{name}': usa status per vedere se e' occupato")}
+        return {"ok": False, "busy": True, "error": (
+            f"FreeCAD non risponde a '{name}': sta eseguendo un calcolo lungo. "
+            "Riprova tra poco o usa status")}
     except xmlrpc.client.Fault as f:
         return {"ok": False, "error": (
             f"errore RPC su '{name}': {f.faultString}. "
@@ -150,6 +173,26 @@ def _call(name, *args):
             "o riavvia FreeCAD.")}
     except OSError as e:
         return {"ok": False, "error": f"errore di comunicazione con FreeCAD: {e}"}
+
+
+def _call(name, *args, timeout=None):
+    if name in DIRECT:
+        return _errors(name, lambda: getattr(_rpc(name, timeout), name)(*args))
+    if name not in ("version", "reload_addon"):
+        mismatch = _errors(name, _check_version)
+        if mismatch:
+            return mismatch
+    fut = _submit(_errors, name, lambda: getattr(_rpc(name), name)(*args))
+    try:
+        return fut.result(timeout=RESPOND_S)
+    except concurrent.futures.TimeoutError:
+        with _tickets_lock:
+            tid = next(_ticket_ids)
+            _tickets[tid] = (name, fut, time.time())
+        return {"ok": False, "running": True, "ticket": tid, "error": (
+            f"'{name}' non e' finita entro {RESPOND_S:g} s e prosegue in FreeCAD: leggi il "
+            f"risultato con status(ticket={tid}), che aspetta fino a {TICKET_WAIT_S:g} s. "
+            "NON ripetere l'operazione.")}
 
 
 def _out(res):
@@ -704,15 +747,41 @@ def export_drawing(page: str, path: str, overwrite: bool = False) -> str:
 # ------------------------------------------------------------ robustezza (0.6.2)
 
 @mcp.tool()
-def status(call_id: int | None = None) -> str:
-    """Stato dell'addon senza passare dalla coda di FreeCAD (risponde anche quando
-    FreeCAD e' occupato): versione, se la GUI risponde, operazione in corso e da
-    quanto, chiamate in coda, esito delle ultime 10 chiamate, limiti di tempo.
-    call_id: legge il risultato di un'operazione che aveva superato il limite di
-    tempo (risposta 'running')."""
-    res = _call("status", call_id)
-    if isinstance(res, dict):
-        res["server"] = VERSION
+def status(ticket: int | None = None, wait_s: float = 25.0) -> str:
+    """Stato di FreeCAD e dell'addon, senza passare dalla coda: versione, se la GUI
+    risponde, operazione in corso e da quanto, chiamate in coda, ultime 10 chiamate
+    con la durata. Se FreeCAD sta eseguendo un calcolo lungo puo' non rispondere:
+    lo dice il campo 'freecad'.
+    ticket: risultato di un'operazione che aveva risposto 'running'; aspetta fino a
+    wait_s secondi (massimo 25) che finisca. Se e' ancora in corso richiamalo: non
+    ripetere l'operazione."""
+    res = {"ok": True, "server": VERSION}
+    if ticket is not None:
+        with _tickets_lock:
+            entry = _tickets.get(int(ticket))
+        if entry is None:
+            res["ticket"] = {"ticket": ticket, "state": "sconosciuto",
+                             "note": "numero sbagliato, oppure risultato gia' letto"}
+        else:
+            name, fut, t0 = entry
+            wait = max(0.0, min(float(wait_s), TICKET_WAIT_S))
+            try:
+                result = fut.result(timeout=wait)
+                with _tickets_lock:
+                    _tickets.pop(int(ticket), None)
+                res["ticket"] = {"ticket": ticket, "name": name, "state": "finita",
+                                 "elapsed_s": round(time.time() - t0 + RESPOND_S, 1),
+                                 "result": result}
+            except concurrent.futures.TimeoutError:
+                res["ticket"] = {"ticket": ticket, "name": name, "state": "in corso",
+                                 "elapsed_s": round(time.time() - t0 + RESPOND_S, 1),
+                                 "note": "ancora in esecuzione: richiama status con lo stesso ticket"}
+    addon = _call("status", None, 0, timeout=5.0)
+    if isinstance(addon, dict) and addon.get("busy"):
+        res["freecad"] = ("non risponde: sta eseguendo un calcolo lungo (per esempio il "
+                          "ricalcolo di viste con molte quote)")
+    else:
+        res["freecad"] = addon
     return _out(res)
 
 
