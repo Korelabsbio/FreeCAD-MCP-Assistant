@@ -6,10 +6,9 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.6.2**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
-messe in tavola (0.6.0) provate anche su Windows; 0.6.1 (filettature e quote) e 0.6.2
-(diagnosi, annullamento automatico, coda, ricarica) verificate con i test automatici, con e
-senza GUI, su FreeCAD 1.1.3 per Linux.
+Versione **0.6.3**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
+con e senza GUI, su FreeCAD 1.1.3 per Linux.
 
 ## Contenuto
 
@@ -24,7 +23,7 @@ senza GUI, su FreeCAD 1.1.3 per Linux.
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (57)
+## Strumenti (60)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -38,9 +37,10 @@ senza GUI, su FreeCAD 1.1.3 per Linux.
 | File | `save_document`, `export` (STEP, STL) |
 | Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters` |
 | Piano | `update_plan`, `set_step_status`, `get_plan`, `rollback_to_step`, `restore_rolled_back_steps` |
-| Tavole | `create_drawing`, `set_title_block`, `find_view_edges`, `add_dimension`, `auto_dimension`, `add_section`, `drawing_layout`, `move_dimension`, `export_drawing` (PDF, SVG, DXF) |
+| Tavole | `create_drawing`, `set_title_block`, `find_view_edges`, `add_dimension`, `auto_dimension`, `add_section`, `drawing_layout`, `move_dimension`, `export_drawing` (PDF, SVG, DXF), `delete_drawing` |
 | Altro | `undo`, `screenshot` (anche di una tavola: `view="page"`) |
 | Robustezza | `status`, `reload_addon` |
+| Albero | `rename_object`, `set_visibility` |
 
 Ogni operazione che modifica il documento è una transazione: un solo
 *Undo* la annulla per intero.
@@ -201,6 +201,25 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
 - Gli oggetti TechDraw non provocano l'annullamento (con la GUI il loro stato
   può essere transitorio): i loro errori sono riportati in `drawing_errors`.
 
+## Limiti emersi su un pezzo complesso (0.6.3)
+
+- **Spigoli degeneri.** Dove più raccordi si incontrano in un vertice OpenCascade
+  crea spigoli di lunghezza zero senza curva: leggerne la curva fa fallire FreeCAD
+  («undefined curve type»), e fino alla 0.6.2 un solo spigolo così bloccava tutto
+  `find_edges`. Ora sono saltati (`degenerated_skipped`) e ogni tipo sconosciuto
+  diventa `other`. Nuovi tipi: spigoli `ellipse`, `bspline`; facce `cone`,
+  `sphere`, `torus`, `bspline`. Stessa protezione in `find_faces`, `align_bodies`
+  e negli spigoli delle viste.
+- **Cerchi concentrici.** `auto_dimension` quota solo il cerchio più piccolo di
+  ogni centro (il foro); gli anelli di smussi, svasature e lamature sono elencati
+  in `concentric_not_dimensioned` (`include_concentric=true` per quotarli).
+- **Scala.** Dopo `add_dimension` e `auto_dimension` le viste si spostano per fare
+  spazio alle quote **a scala invariata**; se non entrano la risposta contiene
+  `layout_warning`. La scala cambia solo con `create_drawing` o `drawing_layout`.
+- `rename_object` cambia l'etichetta (Label), non il nome interno;
+  `set_visibility` mostra o nasconde oggetti; `delete_drawing` elimina una tavola
+  con viste, quote e squadratura (annullabile).
+
 ## Coda, limiti di tempo e stato (0.6.2)
 
 - Le chiamate passano da una coda eseguita sul thread principale di FreeCAD.
@@ -295,8 +314,8 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`220/220 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
-42 tavole, 14 filettature e quote, 21 robustezza). I test della coda usano un server
+`233/233 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
+42 tavole, 14 filettature e quote, 21 robustezza, 13 limiti 0.6.3). I test della coda usano un server
 sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga
 rifiutato. Il pannello grafico non è coperto: va provato a mano.
 

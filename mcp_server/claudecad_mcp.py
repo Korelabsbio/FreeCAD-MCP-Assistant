@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -52,7 +52,9 @@ mcp = _Server(
         "correggilo subito dopo. Le risposte riportano in 'recompute' errori nuovi, "
         "risolti e gia' presenti. Se una risposta e' 'cancelled' (FreeCAD occupato) o "
         "'running' (operazione lunga), usa status prima di riprovare: non ripetere "
-        "l'operazione alla cieca."
+        "l'operazione alla cieca. A fine lavoro nascondi i piani di riferimento "
+        "(set_visibility) e, se una feature ora descrive altro, rinominala "
+        "(rename_object)."
     ),
 )
 
@@ -412,7 +414,7 @@ def groove(sketch: str, axis: str = "sketch_v", angle_deg: float = 360.0,
 def find_edges(where: dict | None = None, body: str | None = None) -> str:
     """Spigoli del solido corrente con nome (EdgeN), tipo, lunghezza, estremi o
     centro/raggio, direzione, bounding box. Filtri in where (tutti opzionali):
-      "type": "line" | "circle" | "other"
+      "type": "line" | "circle" | "ellipse" | "bspline" | "other"
       "parallel_to": "x" | "y" | "z"  (solo linee, per direzione)
       "axis": "x" | "y" | "z"  (solo cerchi, per asse del cerchio)
       "x" / "y" / "z": valore  -> spigolo interamente a quella coordinata
@@ -561,7 +563,7 @@ def set_body_placement(body: str, x_mm: float = 0.0, y_mm: float = 0.0, z_mm: fl
 def find_faces(where: dict | None = None, body: str | None = None) -> str:
     """Facce del solido di un Body (coordinate globali) con nome FaceN, tipo, area,
     centro e normale esterna (piane) o asse e raggio (cilindriche). Filtri in where:
-      "type": "plane" | "cylinder" | "other"
+      "type": "plane" | "cylinder" | "cone" | "sphere" | "torus" | "bspline" | "other"
       "normal": "z", "-z", "+x", ... (piane, verso esterno)
       "axis": "x" | "y" | "z" (cilindri)
       "x"/"y"/"z": faccia interamente a quella coordinata; "x_min".."z_max"; "radius".
@@ -646,19 +648,24 @@ def add_dimension(view: str, type: str, refs: list[str], label: str | None = Non
     ["Edge1", "Edge4"] (tra spigoli paralleli o angolo). Una distanza tra due cerchi
     e' misurata tra i centri (interasse). Diameter su un foro filettato scrive la
     designazione (es. M8) e disegna l'arco di 3/4 al diametro nominale.
-    La tavola si reimpagina se le quote chiedono piu' spazio (scale_changed).
+    Le viste si spostano se le quote chiedono piu' spazio, a scala invariata; se
+    non entrano viene restituito layout_warning.
     Restituisce il valore misurato (mm o gradi): verificalo con la misura attesa."""
     return _out(_call("add_dimension", view, type, refs, label))
 
 
 @mcp.tool()
-def auto_dimension(view: str, arcs: bool = False) -> str:
+def auto_dimension(view: str, arcs: bool = False, include_concentric: bool = False) -> str:
     """Quote automatiche: ingombri orizzontale e verticale, un diametro per ogni
     misura di foro (con il numero di fori uguali); i fori filettati (feature Hole)
     sono quotati con la designazione (4× M8, M10×1 per il passo fine) e l'arco di
     3/4 al diametro nominale; per i fori ciechi la profondita' non e' quotata
-    (warnings). Con arcs=true anche un raggio per ogni misura di raccordo."""
-    return _out(_call("auto_dimension", view, arcs))
+    (warnings). Dei cerchi concentrici quota solo il piu' piccolo (il foro): gli
+    anelli di smussi, svasature e lamature sono elencati in
+    concentric_not_dimensioned (include_concentric=true per quotarli).
+    Con arcs=true anche un raggio per ogni misura di raccordo. La scala non cambia:
+    se le quote non entrano viene restituito layout_warning."""
+    return _out(_call("auto_dimension", view, arcs, include_concentric))
 
 
 @mcp.tool()
@@ -724,6 +731,28 @@ def reload_addon() -> str:
                 f"addon {res.get('new_version')} e server {VERSION} diversi: chiudi l'app "
                 "Claude con Quit, riaprila e usa una chat nuova")
     return _out(res)
+
+
+@mcp.tool()
+def delete_drawing(page: str) -> str:
+    """Elimina una tavola TechDraw: pagina, viste, sezioni, quote e squadratura.
+    Il modello 3D non viene toccato. Si annulla con undo. Chiedi conferma prima."""
+    return _out(_call("delete_drawing", page))
+
+
+@mcp.tool()
+def rename_object(object: str, label: str) -> str:
+    """Cambia il nome mostrato nell'albero (Label) di una feature, sketch, Body o
+    piano. Il nome interno non cambia: riferimenti ed espressioni restano validi.
+    Usalo quando una feature, dopo le modifiche, descrive altro."""
+    return _out(_call("rename_object", object, label))
+
+
+@mcp.tool()
+def set_visibility(objects: list[str], visible: bool) -> str:
+    """Mostra o nasconde oggetti: piani di riferimento (da nascondere a fine lavoro),
+    sketch, corpi. Non modifica il modello."""
+    return _out(_call("set_visibility", objects, visible))
 
 
 def main():

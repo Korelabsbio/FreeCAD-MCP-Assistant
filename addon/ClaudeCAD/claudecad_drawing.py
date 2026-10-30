@@ -693,8 +693,11 @@ def set_title_block(page, title=None, author=None, date=None, material=None,
 
 
 def _edge_info(i, e, visible):
-    c = e.Curve
-    kind = type(c).__name__
+    try:
+        c = None if e.Degenerated else e.Curve
+    except Exception:  # 'undefined curve type'
+        c = None
+    kind = type(c).__name__ if c is not None else "None"
     info = {"id": f"Edge{i}", "visible": visible, "length": o._r(e.Length)}
     pts = [p.Point for p in e.Vertexes]
     if kind in ("Line", "LineSegment"):
@@ -704,7 +707,7 @@ def _edge_info(i, e, visible):
         dx, dy = abs(b.x - a.x), abs(b.y - a.y)
         info["orientation"] = ("horizontal" if dy < 1e-6 else "vertical" if dx < 1e-6
                                else "oblique")
-    elif kind == "Circle":
+    elif kind == "Circle" and pts:
         closed = len(pts) < 2 or (pts[0] - pts[-1]).Length < 1e-6
         info["kind"] = "circle" if closed else "arc"
         info["center"] = o._xy(c.Center)
@@ -884,13 +887,11 @@ def add_dimension(view, type, refs, label=None):
             d.FormatSpec = thread["thread"]
             _thread_arc(v, einfo, thread["nominal"])
         doc.recompute()
-        new_scale = _relayout(doc, page)
+        layout_warning = _relayout(doc, page)
         doc.recompute()
-        return d, new_scale
+        return d, layout_warning
 
-    d, new_scale = o._transaction("Quota", op)
-    if new_scale:
-        _refresh_page(page)
+    d, layout_warning = o._transaction("Quota", op)
     value = _measure(v, type, refs)
     result = {"ok": True, "dimension": d.Name, "view": v.Name, "type": type,
               "refs": refs, "value": o._r(value)}
@@ -903,8 +904,8 @@ def add_dimension(view, type, refs, label=None):
         result["thread"] = thread["thread"]
         if not thread["through"]:
             result["warning"] = "foro filettato cieco: la profondita' della filettatura non e' quotata"
-    if new_scale:
-        result["scale_changed"] = new_scale
+    if layout_warning:
+        result["layout_warning"] = layout_warning
     if type in ("Distance", "DistanceX", "DistanceY") and abs(value) < 1e-6:
         result["warning"] = "valore nullo: i riferimenti non hanno distanza in questa direzione"
     return result
@@ -944,7 +945,10 @@ def _extent(v, direction):
 
 
 def type_name(e):
-    return type(e.Curve).__name__
+    try:
+        return type(e.Curve).__name__
+    except Exception:
+        return "None"
 
 
 def _thread_label(h):
@@ -1052,17 +1056,19 @@ def _center_vertex(v, center):
     return ref
 
 
+LAYOUT_FULL = ("le quote non entrano nel foglio alla scala {scale}: la scala NON e' stata "
+               "cambiata. Riduci le quote, oppure usa drawing_layout con una scala piu' "
+               "piccola, oppure un foglio piu' grande (A3)")
+
+
 def _relayout(doc, page):
-    """Dopo nuove quote: reimpagina se le quote chiedono piu' spazio tra le viste.
-    Restituisce la scala (testo) se e' cambiata, altrimenti None."""
+    """Dopo nuove quote: riposiziona le viste per fare spazio alle quote, a scala
+    invariata (0.6.3: la scala cambia solo su richiesta, con drawing_layout).
+    Restituisce None se tutto entra, altrimenti il testo dell'avviso."""
     spec = _load(doc, page)
-    old = spec.get("scale")
-    s, fit = _layout(doc, page, spec, spec.get("scale_fixed"))
+    s, fit = _layout(doc, page, spec, spec.get("scale"))
     _save(doc, page, spec)
-    if old is not None and abs(old - s) > 1e-9:
-        _update_scale_field(page, s)
-        return _scale_text(s)
-    return None
+    return None if fit else LAYOUT_FULL.format(scale=_scale_text(s))
 
 
 def _refresh_page(page):
@@ -1080,9 +1086,26 @@ def _outermost(v, ids):
     return min(ids, key=key)
 
 
-def auto_dimension(view, arcs=False):
+def _concentric_rings(infos):
+    """Cerchi con lo stesso centro: il piu' piccolo e' il foro, gli altri sono anelli
+    di smussi, svasature o lamature. Restituisce gli id degli anelli."""
+    by_center = {}
+    for info in infos:
+        cx, cy = info["center"]
+        by_center.setdefault((round(cx / 0.05), round(cy / 0.05)), []).append(info)
+    rings = set()
+    for group in by_center.values():
+        if len(group) > 1:
+            group.sort(key=lambda i: i["diameter"])
+            rings.update(i["id"] for i in group[1:])
+    return rings
+
+
+def auto_dimension(view, arcs=False, include_concentric=False):
     """Ingombri orizzontale e verticale; un diametro per ogni misura di foro
-    (con il numero di fori); con arcs=True anche un raggio per ogni misura di arco."""
+    (con il numero di fori); con arcs=True anche un raggio per ogni misura di arco.
+    Dei cerchi concentrici quota solo il piu' piccolo (il foro): gli anelli di
+    smussi e svasature sono elencati come non quotati, salvo include_concentric."""
     import TechDraw
     v = _view(view)
     page = _page_of(v)
@@ -1090,7 +1113,14 @@ def auto_dimension(view, arcs=False):
     edges = _view_edges(v)
     tmap = _thread_map(v)
     circles, arcs_by_r, threads = {}, {}, {}
+    rings = set() if include_concentric else \
+        _concentric_rings([i for _, i in edges if i["kind"] == "circle"])
+    skipped = []
     for e, info in edges:
+        if info["kind"] == "circle" and info["id"] in rings:
+            skipped.append({"id": info["id"], "diameter": info["diameter"],
+                            "center": info["center"]})
+            continue
         if info["kind"] == "circle":
             t = _thread_of(tmap, info)
             if t:
@@ -1150,20 +1180,20 @@ def auto_dimension(view, arcs=False):
                     d.FormatSpec = f"{len(ids)}× " + d.FormatSpec
                 made.append((d, "radius", len(ids), r))
         doc.recompute()
-        new_scale = _relayout(doc, page)
+        layout_warning = _relayout(doc, page)
         doc.recompute()
-        return made, new_scale
+        return made, layout_warning
 
-    made, new_scale = o._transaction("Quote automatiche", op)
-    if new_scale:
-        _refresh_page(page)
+    made, layout_warning = o._transaction("Quote automatiche", op)
     result = {"ok": True, "view": v.Name,
               "dimensions": [{"dimension": d.Name, "kind": k, "value": o._r(val),
                               **({"count": n} if n else {})} for d, k, n, val in made]}
     if warnings:
         result["warnings"] = warnings
-    if new_scale:
-        result["scale_changed"] = new_scale
+    if skipped:
+        result["concentric_not_dimensioned"] = skipped
+    if layout_warning:
+        result["layout_warning"] = layout_warning
     return result
 
 
@@ -1324,3 +1354,44 @@ def page_screenshot(page, width=1400):
     finally:
         os.remove(tmp)
     return {"ok": True, "png_base64": data}
+
+
+def delete_drawing(page):
+    """Elimina una tavola: pagina, viste, sezioni, quote e squadratura. Il modello
+    3D non viene toccato. Si annulla con undo."""
+    p = _page(page)
+
+    def collect():
+        dims, views, groups = [], [], []
+        for x in p.Views:
+            if x.isDerivedFrom("TechDraw::DrawViewDimension"):
+                dims.append(x)
+            elif x.TypeId == "TechDraw::DrawProjGroup":
+                groups.append(x)
+                views.extend(x.Views)
+            else:
+                views.append(x)
+        return dims, views, groups
+
+    def op(doc):
+        dims, views, groups = collect()
+        tpl = p.Template
+        tpl_name = tpl.Name if tpl is not None else None
+        page_name = p.Name
+        names = [x.Name for x in dims + views + groups] + ([tpl_name] if tpl_name else []) + [page_name]
+        label = p.Label
+        # prima le quote e le sezioni (dipendono dalle viste), poi viste, gruppi, pagina
+        order = dims + [v for v in views if v.TypeId == "TechDraw::DrawViewSection"] + \
+            [v for v in views if v.TypeId != "TechDraw::DrawViewSection"] + groups
+        for x in order:
+            if doc.getObject(x.Name) is not None:
+                doc.removeObject(x.Name)
+        doc.removeObject(page_name)
+        if tpl_name and doc.getObject(tpl_name) is not None:
+            doc.removeObject(tpl_name)
+        meta = dict(doc.Meta)
+        meta.pop(META + page_name, None)
+        doc.Meta = meta
+        return {"ok": True, "page": page_name, "label": label, "removed": names}
+
+    return o._transaction(f"elimina tavola {page}", op)

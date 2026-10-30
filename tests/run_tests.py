@@ -1030,6 +1030,96 @@ def run_robustness():
     rpc.stop()
 
 
+def run_limits_063():
+    print("\n--- Spigoli degeneri, smussi concentrici, scala, nomi (0.6.3)")
+    o.new_document("L63")
+    body = o.create_body("Blocco")["body"]
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    rect(sk, 0, 0, 40, 30)
+    o.pad(sk, 20, False, False, "Base")
+    edges = [e["name"] for e in o.find_edges({}, None)["edges"]]
+    o.fillet(edges, 3, "Raccordi", None)
+    try:
+        fe = o.find_edges({}, None)
+        ok = True
+    except Exception as e:
+        fe, ok = {"error": str(e)}, False
+    check("find_edges dopo raccordi che si incontrano nei vertici",
+          ok and fe.get("degenerated_skipped", 0) > 0 and fe["total_edges"] == fe["count"], fe if not ok else
+          {k: fe[k] for k in ("total_edges", "count")} | {"deg": fe.get("degenerated_skipped")})
+    ff = o.find_faces({}, None)
+    kinds = {f["type"] for f in ff["faces"]}
+    check("find_faces: facce sferiche dei vertici raccordati riconosciute",
+          "sphere" in kinds and "plane" in kinds and "cylinder" in kinds, kinds)
+    sph = [f["name"] for f in ff["faces"] if f["type"] == "sphere"][0]
+    o.create_body("Altro")
+    s2 = o.create_sketch("Body001", "XY_Plane")["sketch"]
+    rect(s2, 0, 0, 10, 10)
+    o.pad(s2, 5, False, False, "Cubetto")
+    top2 = o.find_faces({"type": "plane", "normal": "z"}, "Body001")["faces"][0]["name"]
+    expect_error("align_bodies su faccia sferica: errore chiaro",
+                 lambda: o.align_bodies("Body001", top2, body, sph), "ValueError")
+
+    # piastra con fori smussati: una quota per foro, anelli elencati
+    o.new_document("SM")
+    body = o.create_body("Piastra")["body"]
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    rect(sk, 0, 0, 100, 50)
+    o.pad(sk, 10, False, False, "Base")
+    holes = circle_sketch(body, "XY_Plane", [(15, 15), (85, 15), (15, 35), (85, 35)], 4)
+    o.pocket(holes, None, "through_all", False, True, "Fori")
+    rims = [e["name"] for e in o.find_edges({"type": "circle", "z": 10, "radius": 4}, None)["edges"]]
+    o.chamfer(rims, 1, None, None, "Smussi", None)
+    d = o.create_drawing(body)
+    views = {v["kind"]: v["name"] for v in d["views"]}
+    scale0 = d["scale"]
+    ad = o.auto_dimension(views["Top"])
+    dias = [x for x in ad["dimensions"] if x["kind"] == "diameter"]
+    check("fori smussati: una sola quota di diametro (4x 8)",
+          len(dias) == 1 and near(dias[0]["value"], 8) and dias[0]["count"] == 4, ad["dimensions"])
+    check("anelli degli smussi elencati come non quotati",
+          len(ad.get("concentric_not_dimensioned", [])) == 4, ad.get("concentric_not_dimensioned"))
+    o.undo(1)
+    ad2 = o.auto_dimension(views["Top"], False, True)
+    check("include_concentric: quotati anche gli anelli",
+          len([x for x in ad2["dimensions"] if x["kind"] == "diameter"]) == 2, ad2["dimensions"])
+
+    # tante quote: la scala non cambia
+    right = sorted([e for e in o.find_view_edges(views["Top"], "circle")["edges"]
+                    if e["center"][0] > 0 and e["diameter"] < 9], key=lambda e: e["center"][1])
+    last = {}
+    for _ in range(12):
+        last = o.add_dimension(views["Top"], "DistanceY", [right[0]["id"], right[1]["id"]])
+    lay = o.drawing_layout(d["page"])
+    check("molte quote: la scala resta quella iniziale", lay["scale"] == scale0, (lay["scale"], scale0))
+    check("quote che non entrano: avviso invece del cambio di scala",
+          "layout_warning" in last and "NON" in last["layout_warning"], last.get("layout_warning"))
+
+    # nomi e visibilita'
+    pad = [x.Name for x in App.ActiveDocument.Objects if x.TypeId == "PartDesign::Pad"][0]
+    r = o.rename_object(pad, "Piastra base")
+    check("rename_object: etichetta nuova, nome interno invariato",
+          App.ActiveDocument.getObject(pad).Label == "Piastra base" and r["name"] == pad, r)
+    o.undo(1)
+    check("rename_object annullabile", App.ActiveDocument.getObject(pad).Label == "Base")
+    dp = o.create_datum_plane(body, "XY_Plane", 5, 0, 0, "Riferimento")["plane"]
+    o.set_visibility([dp], False)
+    check("set_visibility nasconde il piano", App.ActiveDocument.getObject(dp).Visibility is False)
+
+    # cancellazione della tavola
+    page = d["page"]
+    n_model = len([x for x in App.ActiveDocument.Objects if not x.TypeId.startswith("TechDraw::")])
+    vol = volume(body)
+    dd = o.delete_drawing(page)
+    left = [x.Name for x in App.ActiveDocument.Objects if x.TypeId.startswith("TechDraw::")]
+    check("delete_drawing: nessun oggetto TechDraw rimasto, modello intatto",
+          not left and near(volume(body), vol) and
+          len([x for x in App.ActiveDocument.Objects if not x.TypeId.startswith("TechDraw::")]) == n_model,
+          (left, dd))
+    o.undo(1)
+    check("delete_drawing annullabile", App.ActiveDocument.getObject(page) is not None)
+
+
 try:
     run()
     run_params()
@@ -1039,6 +1129,7 @@ try:
     run_drawing()
     run_drawing_threads()
     run_robustness()
+    run_limits_063()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

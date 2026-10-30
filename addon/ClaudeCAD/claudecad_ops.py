@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 
 EXPORTED = [
     "version",
@@ -79,6 +79,9 @@ EXPORTED = [
     "drawing_layout",
     "move_dimension",
     "export_drawing",
+    "delete_drawing",
+    "rename_object",
+    "set_visibility",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -1252,10 +1255,37 @@ def groove(sketch, axis="sketch_v", angle_deg=360.0, symmetric=False, reversed=F
 
 # --- spigoli
 
+_CURVE_TYPES = {"Ellipse": "ellipse", "BSplineCurve": "bspline", "BezierCurve": "bspline",
+                "Hyperbola": "other", "Parabola": "other", "OffsetCurve": "other"}
+_SURFACE_TYPES = {"Cone": "cone", "Sphere": "sphere", "Toroid": "torus",
+                  "BSplineSurface": "bspline", "BezierSurface": "bspline"}
+
+
+def _curve(e):
+    """Curva dello spigolo, oppure None. Gli spigoli degeneri (lunghezza zero, nei
+    vertici dove si incontrano piu' raccordi) e alcuni tipi di curva fanno fallire
+    e.Curve con 'undefined curve type'."""
+    if e.Degenerated:
+        return None
+    try:
+        return e.Curve
+    except Exception:
+        return None
+
+
+def _surface(f):
+    try:
+        return f.Surface
+    except Exception:
+        return None
+
+
 def _edge_info(i, e):
-    c = e.Curve
+    c = _curve(e)
     info = {"name": f"Edge{i + 1}", "length": _r(e.Length)}
-    if isinstance(c, Part.Line):
+    if c is None or not e.Vertexes:
+        info["type"] = "other"
+    elif isinstance(c, Part.Line):
         a, b = e.Vertexes[0].Point, e.Vertexes[-1].Point
         d = (b - a)
         if d.Length > 0:
@@ -1266,8 +1296,12 @@ def _edge_info(i, e):
         info.update(type="circle", center=[_r(c.Center.x), _r(c.Center.y), _r(c.Center.z)],
                     radius=_r(c.Radius), axis=[_r(c.Axis.x), _r(c.Axis.y), _r(c.Axis.z)],
                     full=len(e.Vertexes) <= 1 or e.Vertexes[0].Point.isEqual(e.Vertexes[-1].Point, _TOL))
+    elif type(c).__name__ == "Ellipse":
+        info.update(type="ellipse", center=[_r(c.Center.x), _r(c.Center.y), _r(c.Center.z)],
+                    major_radius=_r(c.MajorRadius), minor_radius=_r(c.MinorRadius),
+                    axis=[_r(c.Axis.x), _r(c.Axis.y), _r(c.Axis.z)])
     else:
-        info["type"] = "other"
+        info["type"] = _CURVE_TYPES.get(type(c).__name__, "other")
     bb = e.BoundBox
     info["bbox"] = [_r(bb.XMin), _r(bb.YMin), _r(bb.ZMin), _r(bb.XMax), _r(bb.YMax), _r(bb.ZMax)]
     return info
@@ -1314,10 +1348,18 @@ def find_edges(where=None, body=None):
     where = dict(where or {})
     tol = float(where.pop("tolerance", 1e-3))
     # b.Shape = solido del Tip nella posizione del Body (coordinate globali), stessi nomi EdgeN
-    edges = [_edge_info(i, e) for i, e in enumerate(b.Shape.Edges)]
+    edges, degenerated = [], 0
+    for i, e in enumerate(b.Shape.Edges):
+        if e.Degenerated:  # punti, non spigoli: non si raccordano ne' si quotano
+            degenerated += 1
+            continue
+        edges.append(_edge_info(i, e))
     found = [e for e in edges if _edge_matches(e, where, tol)]
-    return {"ok": True, "body": b.Name, "solid": tip.Name, "total_edges": len(edges),
-            "count": len(found), "edges": found}
+    res = {"ok": True, "body": b.Name, "solid": tip.Name, "total_edges": len(edges),
+           "count": len(found), "edges": found}
+    if degenerated:
+        res["degenerated_skipped"] = degenerated
+    return res
 
 
 def _dressup(kind, edges, body, label, configure):
@@ -1862,14 +1904,24 @@ def _face_normal(f):
 
 
 def _face_info(i, f):
-    s = f.Surface
+    s = _surface(f)
     info = {"name": f"Face{i + 1}", "area": _r(f.Area)}
-    if isinstance(s, Part.Plane):
+    if s is None:
+        info["type"] = "other"
+    elif isinstance(s, Part.Plane):
         info.update(type="plane", center=_vec(f.CenterOfMass), normal=_vec(_face_normal(f)))
     elif isinstance(s, Part.Cylinder):
         info.update(type="cylinder", radius=_r(s.Radius), axis=_vec(s.Axis), axis_point=_vec(s.Center))
     else:
-        info["type"] = "other"
+        info["type"] = _SURFACE_TYPES.get(type(s).__name__, "other")
+        if info["type"] == "cone":
+            info.update(axis=_vec(s.Axis), apex=_vec(s.Apex),
+                        half_angle_deg=_r(math.degrees(s.SemiAngle)))
+        elif info["type"] == "sphere":
+            info.update(center=_vec(s.Center), radius=_r(s.Radius))
+        elif info["type"] == "torus":
+            info.update(center=_vec(s.Center), axis=_vec(s.Axis),
+                        major_radius=_r(s.MajorRadius), minor_radius=_r(s.MinorRadius))
     bb = f.BoundBox
     info["bbox"] = [_r(bb.XMin), _r(bb.YMin), _r(bb.ZMin), _r(bb.XMax), _r(bb.YMax), _r(bb.ZMax)]
     return info
@@ -1941,7 +1993,7 @@ def _ref_geometry(body, ref):
     esterna del corpo (cosi' 'contatto' significa facce una contro l'altra)."""
     kind, sub = _subshape(body, ref)
     if kind == "face":
-        s = sub.Surface
+        s = _surface(sub)
         if isinstance(s, Part.Plane):
             return "plane", App.Vector(sub.CenterOfMass), _face_normal(sub)
         if isinstance(s, Part.Cylinder):
@@ -1949,13 +2001,15 @@ def _ref_geometry(body, ref):
             a.normalize()
             return "cylinder", App.Vector(s.Center), a
         raise ValueError(f"{ref}: solo facce piane o cilindriche")
-    c = sub.Curve
+    c = _curve(sub)
+    if c is None:
+        raise ValueError(f"{ref}: spigolo degenere o di tipo non riconosciuto: scegline un altro")
     if isinstance(c, Part.Circle):
         axis = App.Vector(c.Axis)
         axis.normalize()
         direction = axis
         for f in body.Shape.ancestorsOfType(sub, Part.Face):
-            if isinstance(f.Surface, Part.Plane):
+            if isinstance(_surface(f), Part.Plane):
                 n = _face_normal(f)
                 if abs(abs(n.dot(axis)) - 1) < 1e-6:
                     direction = n
@@ -2048,4 +2102,39 @@ def check_interference(body_a, body_b):
 
 from claudecad_drawing import (  # noqa: E402,F401
     add_dimension, add_section, auto_dimension, create_drawing, drawing_layout,
-    export_drawing, find_view_edges, move_dimension, page_screenshot, set_title_block)
+    delete_drawing, export_drawing, find_view_edges, move_dimension, page_screenshot,
+    set_title_block)
+
+
+# ---------------------------------------------------------------- nomi e visibilita' (0.6.3)
+
+def rename_object(object, label):
+    """Cambia l'etichetta (Label) mostrata nell'albero. Il nome interno (Name) non
+    cambia: riferimenti, espressioni e piano continuano a funzionare."""
+    label = str(label).strip()
+    if not label:
+        raise ValueError("etichetta vuota")
+    o = _obj(object)
+
+    def op(doc):
+        old = o.Label
+        o.Label = label
+        res = {"ok": True, "name": o.Name, "old_label": old, "label": o.Label}
+        if o.Label != label:
+            res["note"] = f"FreeCAD ha reso unica l'etichetta: '{o.Label}'"
+        others = [x.Name for x in doc.Objects if x is not o and x.Label == o.Label]
+        if others:
+            res["warning"] = f"etichetta gia' usata anche da: {', '.join(others)}"
+        return res
+    return _transaction(f"rinomina {object}", op)
+
+
+def set_visibility(objects, visible):
+    """Mostra o nasconde oggetti (piani di riferimento, sketch, corpi). Non e' una
+    modifica del modello: non passa dall'undo."""
+    if isinstance(objects, str):
+        objects = [objects]
+    objs = [_obj(n) for n in objects]
+    for o in objs:
+        o.Visibility = bool(visible)
+    return {"ok": True, "visible": bool(visible), "objects": [o.Name for o in objs]}

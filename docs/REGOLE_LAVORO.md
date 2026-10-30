@@ -23,6 +23,10 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   sketch usa promote_to_parameters e collega le lunghezze delle feature con
   link_to_parameter. Per cambiare una misura usa set_parameter.
 - Dopo ogni feature controlla "ok" e il volume, poi fai uno screenshot.
+- Sui pezzi complessi concentrati sul modello 3D e chiedi prima di fare la
+  tavola.
+- A fine lavoro nascondi i piani di riferimento (set_visibility) e rinomina
+  le feature che, dopo le modifiche, descrivono altro (rename_object).
 - Messe in tavola: proiezione europea (First angle) salvo richiesta diversa;
   cartiglio compilato (titolo, materiale, numero disegno: chiedili se mancano).
   Dopo le quote controlla drawing_layout e fai screenshot con view="page";
