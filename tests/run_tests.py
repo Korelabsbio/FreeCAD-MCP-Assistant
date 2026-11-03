@@ -1164,6 +1164,99 @@ def run_limits_063():
     check("reimpaginazione identica: nessuna vista segnata da ricalcolare", not touched, touched)
 
 
+def run_assembly_070():
+    print("\n--- Assiemi con vincoli (0.7.0)")
+    import claudecad_assembly as ca
+    o.new_document("AS")
+    doc = App.ActiveDocument
+    fl = o.create_body("Flangia")["body"]
+    fpad = ring(fl, 40, 15, 10, "Disco")
+    ru = o.create_body("Ruota")["body"]
+    ring(ru, 25, 15, 8, "Corona")
+    o.set_body_placement(ru, 100, 0, 0, "Z", 0)
+    expect_error("add_part senza assieme", lambda: o.add_part(fl), "ValueError")
+    a = o.create_assembly("Gruppo")
+    p1 = o.add_part(fl)
+    p2 = o.add_part(ru)
+    p3 = o.add_part(ru)
+    check("add_part: etichette uniche e copie contate",
+          (p1["label"], p2["label"], p3["label"]) == ("Flangia_1", "Ruota_1", "Ruota_2")
+          and p3["copies_of_body"] == 2, (p1, p2, p3))
+    check("add_part: Body originale nascosto, Link nella posizione del Body",
+          doc.getObject(ru).Visibility is False
+          and near(doc.getObject(p2["part"]).Placement.Base.x, 100))
+    o.ground_part("Flangia_1")
+    fe = o.find_edges({"type": "circle", "radius": 15, "z": 10}, fl)["edges"][0]["name"]
+    re_ = o.find_edges({"type": "circle", "radius": 15, "z": 0}, ru)["edges"][0]["name"]
+    r = o.add_joint("Revolute", "Flangia_1", fe, "Ruota_1", re_)
+    pl = doc.getObject(p2["part"]).Placement.Base
+    check("Revolute: ruota coassiale e appoggiata sulla flangia (z=10)",
+          r["check"]["ok"] and near(pl.x, 0) and near(pl.y, 0) and near(pl.z, 10), (r["check"], pl))
+    check("prova preventiva eseguita in un processo separato", r["dry_run"]["result"] == "ok",
+          r["dry_run"])
+    check("pezzo non collegato al fisso segnalato", r["not_connected_to_ground"] == ["Ruota_2"],
+          r["not_connected_to_ground"])
+
+    n_j = len(ca._joints(doc.getObject(a["assembly"])))
+    expect_error("Distance tra due cerchi rifiutato subito",
+                 lambda: o.add_joint("Distance", "Flangia_1", fe, "Ruota_2", re_, 5), "ValueError")
+    outer = o.find_edges({"type": "circle", "radius": 40, "z": 0}, fl)["edges"][0]["name"]
+    try:
+        o.add_joint("Fixed", "Flangia_1", outer, "Ruota_1", re_)
+        check("vincolo in conflitto: rifiutato dalla prova preventiva", False, "nessun errore")
+    except o.ModelError as e:
+        check("vincolo in conflitto: rifiutato dalla prova preventiva, documento intatto",
+              e.details.get("dry_run", {}).get("violated")
+              and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, e.details)
+
+    # protezione dai crash: senza il controllo preventivo, la prova in un processo
+    # separato deve accorgersi del crash del solutore e rifiutare il vincolo
+    saved = ca._KNOWN_CRASH
+    ca._KNOWN_CRASH = set()
+    try:
+        ro = o.find_edges({"type": "circle", "radius": 25, "z": 0}, ru)["edges"][0]["name"]
+        o.add_joint("Distance", "Flangia_1", outer, "Ruota_1", ro, 0)
+        check("crash del solutore intercettato dalla prova preventiva", False, "nessun errore")
+    except o.ModelError as e:
+        check("crash del solutore intercettato dalla prova preventiva (FreeCAD intatto)",
+              "crash" in str(e) and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, str(e))
+    finally:
+        ca._KNOWN_CRASH = saved
+
+    o.set_parameter("sp", 10, "mm", None)
+    o.link_to_parameter(fpad, "Length", "sp")
+    o.set_parameter("sp", 20, "mm", None)
+    check("parametro della flangia: la ruota vincolata la segue (z=20)",
+          near(doc.getObject(p2["part"]).Placement.Base.z, 20), doc.getObject(p2["part"]).Placement)
+
+    ft = o.find_faces({"type": "plane", "normal": "z", "z": 20}, fl)["faces"][0]["name"]
+    rb = o.find_faces({"type": "plane", "normal": "-z", "z": 0}, ru)["faces"][0]["name"]
+    o.set_parameter("gioco", 5, "mm", None)
+    r = o.add_joint("Distance", "Flangia_1", ft, "Ruota_2", rb, "gioco")
+    check("Distance tra facce collegata al parametro", r["check"]["ok"] and r.get("expression"), r)
+    o.set_parameter("gioco", 8, "mm", None)
+    chk = {c["label"]: c for c in o.get_assembly()["joints"]}
+    check("parametro della distanza: vincolo aggiornato a 8 mm",
+          chk[r["label"]]["ok"] and "8.0000" in chk[r["label"]]["detail"], chk[r["label"]])
+
+    bom = o.bill_of_materials()
+    q = {i["label"]: i["quantity"] for i in bom["items"]}
+    check("distinta base: 1 flangia, 2 ruote", q == {"Flangia": 1, "Ruota": 2} and bom["total_parts"] == 3, q)
+
+    o.undo(1)
+    o.undo(1)
+    check("undo del vincolo Distance", r["joint"] not in [j.Name for j in ca._joints(doc.getObject(a["assembly"]))])
+
+    # interferenza: seconda ruota fissata dentro il materiale della flangia
+    fin = o.find_edges({"type": "circle", "radius": 15, "z": 0}, fl)["edges"][0]["name"]
+    r = o.add_joint("Fixed", "Flangia_1", fin, "Ruota_2", re_)
+    check("interferenza tra pezzi segnalata", any(i["part_b"] == "Ruota_2" or i["part_a"] == "Ruota_2"
+                                                    for i in r["interferences"]), r["interferences"])
+    sa = o.solve_assembly()
+    check("solve_assembly: nessun vincolo violato, nessun pezzo libero",
+          sa["violated"] == [] and sa["not_connected_to_ground"] == [], sa)
+
+
 try:
     run()
     run_params()
@@ -1174,6 +1267,7 @@ try:
     run_drawing_threads()
     run_robustness()
     run_limits_063()
+    run_assembly_070()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

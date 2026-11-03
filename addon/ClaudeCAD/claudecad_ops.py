@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.6.4"
+VERSION = "0.7.0"
 
 EXPORTED = [
     "version",
@@ -82,6 +82,13 @@ EXPORTED = [
     "delete_drawing",
     "rename_object",
     "set_visibility",
+    "create_assembly",
+    "add_part",
+    "ground_part",
+    "add_joint",
+    "solve_assembly",
+    "get_assembly",
+    "bill_of_materials",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -161,7 +168,14 @@ def _snapshot(doc):
             state[o.Name] = bool(o.isValid())
         except Exception:
             state[o.Name] = True
-    return state, _volumes(doc)
+    return state, _volumes(doc), _assembly_violations(doc)
+
+
+def _assembly_violations(doc):
+    if not any(o.TypeId == "Assembly::AssemblyObject" for o in doc.Objects):
+        return {}
+    import claudecad_assembly
+    return claudecad_assembly.violations(doc)
 
 
 def _err_info(o):
@@ -183,7 +197,7 @@ def _err_info(o):
 def _diagnose(doc, before):
     """Confronto prima/dopo: errori nuovi, risolti, gia' presenti; causa probabile
     (il primo oggetto in errore che non dipende da altri oggetti in errore)."""
-    valid_before, vol_before = before
+    valid_before, vol_before, viol_before = before
     new, resolved, persistent, drawing = [], [], [], []
     bad_now = set()
     for o in doc.Objects:
@@ -213,6 +227,16 @@ def _diagnose(doc, before):
                if vol_before.get(k) is None or abs(vol_before[k] - v) > 1e-6}
     diag = {"new_errors": [_err_info(o) for o in new], "resolved": resolved,
             "persistent_errors": persistent}
+    # vincoli d'assieme: il solutore puo' dichiarare riuscita una soluzione che
+    # lascia vincoli violati; quelli violati da questa operazione sono errori nuovi
+    viol_after = _assembly_violations(doc)
+    new_viol = [v for k, v in viol_after.items() if k not in viol_before]
+    if new_viol:
+        diag["new_errors"] += [{"name": v["joint"], "label": v["label"], "type": "Joint",
+                                "status": f"vincolo {v['type']} violato: {v['detail']}"}
+                               for v in new_viol]
+        if not cause:
+            diag["probable_cause"] = diag["new_errors"][-len(new_viol)]
     if cause:
         diag["probable_cause"] = cause
     if drawing:
@@ -2138,3 +2162,17 @@ def set_visibility(objects, visible):
     for o in objs:
         o.Visibility = bool(visible)
     return {"ok": True, "visible": bool(visible), "objects": [o.Name for o in objs]}
+
+
+# ---------------------------------------------------------------- assiemi (0.7.0)
+# claudecad_assembly non e' nell'elenco dei moduli ricaricati da claudecad_rpc
+# (che cambierebbe solo riavviando FreeCAD): lo ricarica ops quando e' ricaricato.
+import sys as _sys  # noqa: E402
+
+if "claudecad_assembly" in _sys.modules:
+    import importlib as _importlib
+    _importlib.reload(_sys.modules["claudecad_assembly"])
+
+from claudecad_assembly import (  # noqa: E402,F401
+    add_joint, add_part, bill_of_materials, create_assembly, get_assembly, ground_part,
+    solve_assembly)

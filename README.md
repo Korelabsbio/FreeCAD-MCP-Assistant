@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.6.4**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.7.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
 nella vista frontale).
@@ -20,11 +20,12 @@ nella vista frontale).
 | `addon/ClaudeCAD/claudecad_state.py` | codice di sessione e numerazione delle transazioni (non ricaricato) |
 | `addon/ClaudeCAD/claudecad_ops.py` | operazioni su documento, Sketcher, PartDesign, file, vista, piano |
 | `addon/ClaudeCAD/claudecad_drawing.py` | messe in tavola TechDraw |
+| `addon/ClaudeCAD/claudecad_assembly.py` | assiemi con vincoli (modulo Assembly di FreeCAD 1.1) |
 | `addon/ClaudeCAD/claudecad_panel.py` | pannello "Piano ClaudeCAD" (PySide) |
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (60)
+## Strumenti (67)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -42,6 +43,7 @@ nella vista frontale).
 | Altro | `undo`, `screenshot` (anche di una tavola: `view="page"`) |
 | Robustezza | `status`, `reload_addon` |
 | Albero | `rename_object`, `set_visibility` |
+| Assiemi | `create_assembly`, `add_part`, `ground_part`, `add_joint`, `solve_assembly`, `get_assembly`, `bill_of_materials` |
 
 Ogni operazione che modifica il documento è una transazione: un solo
 *Undo* la annulla per intero.
@@ -202,6 +204,39 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
 - Gli oggetti TechDraw non provocano l'annullamento (con la GUI il loro stato
   può essere transitorio): i loro errori sono riportati in `drawing_errors`.
 
+## Assiemi con vincoli (0.7.0)
+
+Sul modulo Assembly di FreeCAD 1.1. Flusso: `create_assembly` → `add_part` per ogni
+Body → `ground_part` sul pezzo di riferimento → `add_joint` → `get_assembly`.
+
+- **Pezzi.** Ogni Body entra come `App::Link` (etichette `Nome_1`, `Nome_2`… per più
+  copie dello stesso Body). Il Body resta modificabile, viene nascosto, e la
+  posizione del pezzo è la `Placement` del Link. I riferimenti dei vincoli sono i
+  nomi `FaceN`, `EdgeN`, `VertexN` di `find_faces`/`find_edges` sul Body.
+- **Vincoli.** Fixed, Revolute, Cylindrical, Slider, Ball, Distance, Parallel,
+  Perpendicular, Angle. Distanze e angoli accettano un parametro o
+  un'espressione: l'assieme segue il foglio `Parametri`. I vincoli seguono anche
+  le modifiche dei pezzi (FreeCAD risolve l'assieme a ogni ricalcolo).
+- **Il solutore di FreeCAD 1.1.3 non è affidabile** (verificato):
+  - `solve()` può restituire 0 («risolto») lasciando un vincolo violato. Ogni
+    vincolo viene quindi **verificato geometricamente** dopo la soluzione
+    (distanza tra i sistemi di riferimento dei due elementi, angolo tra gli assi;
+    per Distance tra facce piane, distanza lungo la normale). Combinazioni non
+    verificabili sono indicate come tali. Un vincolo violato da un'operazione
+    (anche da un `set_parameter`) la fa annullare, come gli errori dei pezzi.
+  - Alcuni vincoli fanno **crashare FreeCAD** dentro il solutore (per esempio
+    Distance tra due spigoli circolari). Per questo ogni vincolo nuovo viene prima
+    provato in un `FreeCADCmd` separato su una copia del documento (circa 1 s):
+    se quel processo crasha o il vincolo risulta violato, il vincolo viene
+    rifiutato e il documento aperto non viene toccato. Distance tra due cerchi è
+    rifiutato subito.
+- `get_assembly`/`solve_assembly`: vincoli con la verifica, pezzi non collegati al
+  pezzo fisso, interferenze tra tutte le coppie di pezzi.
+- `bill_of_materials`: posizione, quantità, volume per ogni Body.
+- Non ancora: vincoli meccanici (ingranaggi, vite, cinghia, pignone-cremagliera),
+  movimento dei vincoli con controllo delle collisioni, tavola d'assieme, pezzi da
+  altri file.
+
 ## Tempi di risposta e tavole con molte quote (0.6.4)
 
 Misure su un albero con 11 quote nella vista frontale (FreeCAD 1.1.3, GUI):
@@ -343,8 +378,8 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`239/239 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
-42 tavole, 16 filettature e quote, 23 robustezza, 15 limiti 0.6.3–0.6.4).
+`255/255 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
+42 tavole, 16 filettature e quote, 23 robustezza, 15 limiti 0.6.3–0.6.4, 16 assiemi).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server
 sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga
@@ -399,7 +434,8 @@ Con lo script, l'aggiornamento diventa: `git pull` del bundle, poi `install.ps1`
 
 ## Prossimi passi
 
-- Assiemi veri (vincoli tra corpi).
+- Assiemi, seconda parte: movimento dei vincoli con collisioni, tavola d'assieme
+  con distinta base, vincoli meccanici.
 - Ruote dentate a evolvente (piano pronto, sospeso).
 - Vista a grafo delle dipendenze; pacchetto per Addon Manager.
 

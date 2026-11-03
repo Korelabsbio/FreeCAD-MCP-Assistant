@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.6.4"
+VERSION = "0.7.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -54,7 +54,11 @@ mcp = _Server(
         "'running' (operazione lunga, prosegue in FreeCAD), usa status(ticket) finche' "
         "arriva il risultato: non ripetere l'operazione. A fine lavoro nascondi i piani di riferimento "
         "(set_visibility) e, se una feature ora descrive altro, rinominala "
-        "(rename_object)."
+        "(rename_object). Assiemi: create_assembly, add_part per ogni Body, ground_part "
+        "sul pezzo di riferimento, poi add_joint con riferimenti presi da find_faces/"
+        "find_edges sul Body; controlla con get_assembly vincoli violati, pezzi liberi e "
+        "interferenze. Preferisci Revolute/Cylindrical sui fori e Distance tra facce "
+        "piane."
     ),
 )
 
@@ -822,6 +826,68 @@ def set_visibility(objects: list[str], visible: bool) -> str:
     """Mostra o nasconde oggetti: piani di riferimento (da nascondere a fine lavoro),
     sketch, corpi. Non modifica il modello."""
     return _out(_call("set_visibility", objects, visible))
+
+
+# ------------------------------------------------------------ assiemi (0.7.0)
+
+@mcp.tool()
+def create_assembly(label: str = "Assieme") -> str:
+    """Crea un assieme (modulo Assembly di FreeCAD 1.1) nel documento attivo."""
+    return _out(_call("create_assembly", label))
+
+
+@mcp.tool()
+def add_part(body: str, label: str | None = None, assembly: str | None = None) -> str:
+    """Inserisce un Body nell'assieme come collegamento (il Body resta modificabile e
+    le modifiche si vedono nell'assieme). Lo stesso Body si puo' inserire piu' volte
+    (etichette Nome_1, Nome_2...). Il Body originale viene nascosto. assembly serve
+    solo se il documento ha piu' assiemi."""
+    return _out(_call("add_part", body, label, assembly))
+
+
+@mcp.tool()
+def ground_part(part: str, assembly: str | None = None) -> str:
+    """Fissa un pezzo dell'assieme (riferimento per tutti gli altri). Serve almeno un
+    pezzo fisso. part: etichetta del pezzo (es. Flangia_1) o nome del Body."""
+    return _out(_call("ground_part", part, assembly))
+
+
+@mcp.tool()
+def add_joint(type: str, part1: str, ref1: str, part2: str, ref2: str,
+              value: float | str | None = None, label: str | None = None,
+              assembly: str | None = None) -> str:
+    """Vincolo tra due pezzi dell'assieme. type: Fixed, Revolute (cerniera: coassiali
+    e a contatto, rotazione libera), Cylindrical, Slider, Ball, Distance, Parallel,
+    Perpendicular, Angle. ref1/ref2: FaceN, EdgeN o VertexN del Body del pezzo,
+    trovati con find_faces/find_edges sul Body (per un foro: lo spigolo circolare sul
+    lato di contatto). value: mm per Distance, gradi per Angle; puo' essere il nome di
+    un parametro o un'espressione ("gioco", "gioco + 2"): l'assieme segue il parametro.
+    Il vincolo viene prima provato in un FreeCAD separato: se fa crashare il solutore o
+    va in conflitto con gli altri viene rifiutato senza toccare il documento. Dopo la
+    soluzione ogni vincolo e' verificato geometricamente (il solutore di FreeCAD a
+    volte dichiara risolto un assieme impossibile). Distance tra due spigoli circolari
+    e' rifiutato: puo' far crashare FreeCAD 1.1.3."""
+    return _out(_call("add_joint", type, part1, ref1, part2, ref2, value, label, assembly))
+
+
+@mcp.tool()
+def solve_assembly(assembly: str | None = None) -> str:
+    """Risolve l'assieme e verifica ogni vincolo: vincoli violati, vincoli non
+    verificabili, pezzi non collegati al pezzo fisso, interferenze tra i pezzi."""
+    return _out(_call("solve_assembly", assembly))
+
+
+@mcp.tool()
+def get_assembly(assembly: str | None = None) -> str:
+    """Pezzi (con posizione), vincoli con la loro verifica, pezzi liberi,
+    interferenze. Non modifica nulla."""
+    return _out(_call("get_assembly", assembly))
+
+
+@mcp.tool()
+def bill_of_materials(assembly: str | None = None) -> str:
+    """Distinta base: per ogni Body numero di posizione, quantita', volume e pezzi."""
+    return _out(_call("bill_of_materials", assembly))
 
 
 def main():

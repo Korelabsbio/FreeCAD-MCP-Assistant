@@ -27,6 +27,10 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   tavola.
 - A fine lavoro nascondi i piani di riferimento (set_visibility) e rinomina
   le feature che, dopo le modifiche, descrivono altro (rename_object).
+- Assiemi: create_assembly, add_part per ogni Body, ground_part sul pezzo di
+  riferimento, poi add_joint con riferimenti da find_faces/find_edges sul Body.
+  Preferisci Revolute o Cylindrical sui fori e Distance tra facce piane. Dopo
+  ogni vincolo controlla check, pezzi liberi e interferenze.
 - Messe in tavola: proiezione europea (First angle) salvo richiesta diversa;
   cartiglio compilato (titolo, materiale, numero disegno: chiedili se mancano).
   Dopo le quote controlla drawing_layout e fai screenshot con view="page";
