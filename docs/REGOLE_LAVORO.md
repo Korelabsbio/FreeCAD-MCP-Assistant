@@ -30,6 +30,13 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   sketch usa promote_to_parameters e collega le lunghezze delle feature con
   link_to_parameter. Per cambiare una misura usa set_parameter.
 - Dopo ogni feature controlla "ok" e il volume, poi fai uno screenshot.
+- I requisiti di posizione (fori a una distanza dai bordi, elementi
+  centrati, interassi legati agli ingombri) si scrivono come espressioni
+  sui parametri con link_to_parameter, con le unità ("lunghezza/2 - 10 mm"),
+  non come numeri. Dopo averli collegati verificali con try_parameters
+  cambiando le quote principali (il modello torna com'era) e riporta le
+  distanze misurate. Proponi di eliminare i parametri rimasti inutilizzati
+  (get_parameters: unused).
 - Sui pezzi complessi concentrati sul modello 3D e chiedi prima di fare la
   tavola.
 - A fine lavoro nascondi i piani di riferimento (set_visibility) e rinomina

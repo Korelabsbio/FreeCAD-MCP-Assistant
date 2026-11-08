@@ -28,6 +28,7 @@ OUTCOME_LOOK = {
     "ok_errori": ("!", "#d68910", "eseguita con errori consentiti"),
     "annullata": ("↺", "#c0392b", "annullata automaticamente: rendeva non valido il modello"),
     "errore": ("✖", "#c0392b", "non eseguita"),
+    "prova": ("?", "#1f6fd1", "prova di parametri: modello ripristinato"),
 }
 
 _dock = None

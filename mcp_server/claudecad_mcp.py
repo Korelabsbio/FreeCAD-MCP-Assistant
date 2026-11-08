@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -41,7 +41,13 @@ mcp = _Server(
         "sketch usa promote_to_parameters, e collega le lunghezze delle feature con "
         "link_to_parameter; per cambiare una misura collegata usa set_parameter, per "
         "una non collegata set_datum o edit_feature, non ricreare; "
-        "6) dopo ogni feature controlla l'esito e fai uno screenshot. "
+        "6) dopo ogni feature controlla l'esito e fai uno screenshot; "
+        "7) requisiti di posizione (fori a una distanza dai bordi, elementi centrati, "
+        "interassi legati agli ingombri) vanno scritti come espressioni sui parametri "
+        "con link_to_parameter, con le unita' ('lunghezza/2 - 10 mm'), non come numeri; "
+        "verificali con try_parameters cambiando le quote principali (il modello torna "
+        "com'era) e proponi di eliminare i parametri rimasti inutilizzati "
+        "(get_parameters: unused; link_to_parameter: now_unused). "
         "Pocket asporta nel verso opposto alla normale dello sketch: se il materiale "
         "e' dall'altra parte usa reversed=true, oppure symmetric=true. "
         "save_document, export ed export_drawing scrivono solo nella cartella di lavoro "
@@ -409,8 +415,20 @@ def set_parameter(name: str, value: float, unit: str = "mm",
 
 @mcp.tool()
 def get_parameters() -> str:
-    """Elenco dei parametri: nome, valore, unita', descrizione e quote che li usano."""
+    """Elenco dei parametri: nome, valore, unita', descrizione e quote che li usano;
+    unused = parametri che non comandano piu' nulla."""
     return _out(_call("get_parameters"))
+
+
+@mcp.tool()
+def try_parameters(values: dict, body: str | None = None) -> str:
+    """Prova senza modificare il modello: imposta i parametri ({"lunghezza": 140,
+    "larghezza": 100}; unita' quelle del foglio), ricalcola, misura e annulla sempre.
+    Per ogni Body: volume, ingombro e fori (centro, diametro, distanza del centro dai
+    lati dell'ingombro: edge_distance x-/x+/y-/y+, min_edge_distance), prima (before) e
+    durante la prova (trial); errori e causa probabile se la modifica rompe il modello.
+    Usalo per verificare i requisiti dopo averli collegati ai parametri."""
+    return _out(_call("try_parameters", values, body))
 
 
 @mcp.tool()
@@ -419,7 +437,9 @@ def link_to_parameter(object: str, target: str, expression: str) -> str:
     (o indice) del vincolo dimensionale dello sketch, oppure proprieta' della
     feature (es. "Length"). expression: nome di parametro ("spessore") o
     espressione ("larghezza / 2", "spessore * 2 + 1 mm"); i nomi dei parametri
-    vengono prefissati con "Parametri." automaticamente."""
+    vengono prefissati con "Parametri." automaticamente. Somme e differenze con
+    lunghezze richiedono l'unita' ("lunghezza/2 - 10 mm"). Se la quota era gia'
+    collegata, now_unused elenca i parametri che non comandano piu' nulla."""
     return _out(_call("link_to_parameter", object, target, expression))
 
 

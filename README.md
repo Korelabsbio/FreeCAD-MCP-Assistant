@@ -6,11 +6,12 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.8.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.8.1**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
 nella vista frontale). 0.8.0 (fasi del piano e registro delle operazioni) verificata con i test
-automatici e con una prova del pannello nella GUI, su FreeCAD 1.1.3 per Linux.
+automatici e con una prova del pannello nella GUI, su FreeCAD 1.1.3 per Linux; 0.8.1 con i test
+automatici, con e senza GUI.
 
 ## Contenuto
 
@@ -26,7 +27,7 @@ automatici e con una prova del pannello nella GUI, su FreeCAD 1.1.3 per Linux.
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (67)
+## Strumenti (68)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -38,7 +39,7 @@ automatici e con una prova del pannello nella GUI, su FreeCAD 1.1.3 per Linux.
 | Spigoli | `find_edges`, `fillet`, `chamfer` |
 | Pattern | `linear_pattern`, `polar_pattern`, `mirror` |
 | File | `save_document`, `export` (STEP, STL) |
-| Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters` |
+| Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters`, `try_parameters` |
 | Piano | `update_plan`, `set_step_status`, `get_plan`, `rollback_to_step`, `restore_rolled_back_steps` |
 | Tavole | `create_drawing`, `set_title_block`, `find_view_edges`, `add_dimension`, `auto_dimension`, `add_section`, `drawing_layout`, `move_dimension`, `export_drawing` (PDF, SVG, DXF), `delete_drawing` |
 | Altro | `undo`, `screenshot` (anche di una tavola: `view="page"`) |
@@ -130,6 +131,27 @@ concluso `update_plan` rifiutava il piano nuovo (i passi eseguiti non si possono
   salvare alla chiusura (e `get_state` riportava `unsaved_changes`). Una voce del
   registro scritta dopo il salvataggio (operazione annullata, annulla) segna di nuovo il
   documento come modificato: il registro fa parte del file.
+
+## Requisiti come relazioni e prova dei parametri (0.8.1)
+
+Caso emerso preparando il corso: una piastra con i fori «a 10 mm dai bordi», con le
+posizioni dei fori come parametri indipendenti e l'estensione della schiera come numero.
+Con `lunghezza` 140 il modello era valido, ma i fori finivano a 20 mm dai lati corti.
+
+- **Regola**: i requisiti di posizione si collegano ai parametri con espressioni
+  (`foro_x = lunghezza/2 - 10 mm`, `Schiera.Length = lunghezza - 20 mm`). Le unità
+  sono obbligatorie: `lunghezza/2 - 10` è rifiutata (*Unit mismatch*) e annullata.
+- **`try_parameters({nome: valore, …}, body)`**: imposta i parametri in una transazione,
+  ricalcola, misura e annulla sempre. Per ogni Body riporta volume, ingombro e fori
+  cilindrici completi (centro, asse, diametro, distanza del centro dai lati
+  dell'ingombro `x-`/`x+`/`y-`/`y+` e la minima), prima e durante la prova, più errori e
+  causa probabile se la modifica romperebbe il modello. Il modello, il foglio e la
+  cronologia di undo restano invariati (`restored`); la prova compare nel registro (?).
+  Le distanze sono dai lati dell'ingombro, non dal profilo: con contorni non
+  rettangolari vanno lette con attenzione.
+- **Parametri inutilizzati**: `get_parameters` riporta `unused`; `link_to_parameter`
+  su una quota già collegata riporta `now_unused` (es. `foro_x` dopo il collegamento
+  a `lunghezza/2 - 10 mm`).
 
 ## Più corpi nello stesso documento (0.5.4)
 
@@ -410,7 +432,7 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`275/275 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro,
+`285/285 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri,
 21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 16 assiemi).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server

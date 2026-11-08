@@ -636,6 +636,66 @@ def run_plan_080():
 LOG_EXTRA = 210
 
 
+def run_try_081():
+    print("\n--- Requisiti come relazioni: prova dei parametri (0.8.1)")
+    o.new_document("TR")
+    d = App.ActiveDocument
+    body = o.create_body("Piastra")["body"]
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    pts = [(-60, -40), (60, -40), (60, 40), (-60, 40)]
+    o.add_geometry(sk, [{"type": "line", "p1": list(pts[i]), "p2": list(pts[(i + 1) % 4])} for i in range(4)])
+    o.add_constraints(sk, [{"type": "Coincident", "args": [i, 2, (i + 1) % 4, 1]} for i in range(4)]
+                      + [{"type": "Horizontal", "args": [0]}, {"type": "Horizontal", "args": [2]},
+                         {"type": "Vertical", "args": [1]}, {"type": "Vertical", "args": [3]},
+                         {"type": "Symmetric", "args": [0, 1, 1, 2, -1, 1]},
+                         {"type": "DistanceX", "args": [0, 1, 0, 2], "value": 120, "name": "lunghezza"},
+                         {"type": "DistanceY", "args": [1, 1, 1, 2], "value": 80, "name": "larghezza"}])
+    o.promote_to_parameters(sk)
+    pad = o.pad(sk, 15, False, False, "Base")["feature"]["name"]
+    hs = o.create_sketch(body, "XY_Plane")["sketch"]
+    o.add_geometry(hs, [{"type": "circle", "center": [-50, -30], "r": 4}])
+    o.add_constraints(hs, [{"type": "Diameter", "args": [0], "value": 8, "name": "d_foro"},
+                           {"type": "DistanceX", "args": [0, 3, -1, 1], "value": 50, "name": "foro_x"},
+                           {"type": "DistanceY", "args": [0, 3, -1, 1], "value": 30, "name": "foro_y"}])
+    check("schizzo del foro completamente vincolato", o.sketch_status(hs)["fully_constrained"])
+    o.promote_to_parameters(hs)
+    foro = o.pocket(hs, None, "through_all", False, True, "Foro")["feature"]["name"]
+    pat = o.linear_pattern([foro], "X", 2, 100, None, "Y", 2, 60, None, "Schiera")["feature"]["name"]
+    vol = volume(body)
+    m = o._measure(d)[body]
+    check("4 fori trovati a 10 mm dai bordi", len(m["holes"]) == 4
+          and all(near(h["min_edge_distance"], 10) and near(h["diameter"], 8) for h in m["holes"]), m["holes"])
+    undo_before = list(d.UndoNames)
+    r = o.try_parameters({"lunghezza": 140})
+    trial = r["trial"][body]
+    dists = sorted(min(h["edge_distance"]["x-"], h["edge_distance"]["x+"]) for h in trial["holes"])
+    check("prova: piastra 140, fori a 20 mm dai lati corti (requisito non collegato)",
+          near(trial["size"][0], 140) and dists == [20, 20, 20, 20] and r["restored"], (trial["size"], dists))
+    p = {x["name"]: x["value"] for x in o.get_parameters()["parameters"]}
+    check("prova: modello, parametro e cronologia invariati",
+          near(volume(body), vol) and near(p["lunghezza"], 120) and list(d.UndoNames) == undo_before,
+          (volume(body), p["lunghezza"], d.UndoNames[:2]))
+    check("prova registrata nel registro", o.get_plan()["log"][-1]["outcome"] == "prova", o.get_plan()["log"][-1])
+    # requisito scritto come relazione
+    r1 = o.link_to_parameter(hs, "foro_x", "lunghezza/2 - 10 mm")
+    check("collegamento: foro_x non piu' usato", r1.get("now_unused") == ["foro_x"], r1)
+    o.link_to_parameter(hs, "foro_y", "larghezza/2 - 10 mm")
+    o.link_to_parameter(pat, "Length", "lunghezza - 20 mm")
+    o.link_to_parameter(pat, "Length2", "larghezza - 20 mm")
+    un = o.get_parameters()["unused"]
+    check("get_parameters: parametri inutilizzati", sorted(un) == ["foro_x", "foro_y"], un)
+    r = o.try_parameters({"lunghezza": 140, "larghezza": 100})
+    trial = r["trial"][body]
+    check("prova dopo i collegamenti: fori a 10 mm dai bordi con 140 x 100",
+          len(trial["holes"]) == 4 and all(near(h["min_edge_distance"], 10) for h in trial["holes"])
+          and near(trial["size"][1], 100) and r["restored"], trial["holes"])
+    r = o.try_parameters({"lunghezza": 15})
+    check("prova non valida: errori riportati, modello ripristinato",
+          r["ok"] is False and r.get("errors") and r["restored"] and near(volume(body), vol),
+          (r.get("errors"), r["restored"]))
+    expect_error("prova di un parametro inesistente", lambda: o.try_parameters({"nessuno": 1}), "KeyError")
+
+
 def ring(body, ro, ri, h, label):
     s = o.create_sketch(body, "XY_Plane")["sketch"]
     o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": ro},
@@ -1373,6 +1433,7 @@ try:
     run_features()
     run_plan()
     run_plan_080()
+    run_try_081()
     run_assembly()
     run_drawing()
     run_drawing_threads()

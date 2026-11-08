@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 
 EXPORTED = [
     "version",
@@ -50,6 +50,7 @@ EXPORTED = [
     "unlink_parameter",
     "delete_parameter",
     "promote_to_parameters",
+    "try_parameters",
     "revolve",
     "groove",
     "find_edges",
@@ -1059,8 +1060,9 @@ def _qualify(expression, names):
 
 def get_parameters():
     doc = _doc()
+    params = _list_parameters(doc)
     return {"ok": True, "sheet": SHEET_NAME if _sheet(doc) else None,
-            "parameters": _list_parameters(doc)}
+            "parameters": params, "unused": [p["name"] for p in params if not p["used_by"]]}
 
 
 def set_parameter(name, value, unit="mm", description=None, allow_errors=False):
@@ -1091,6 +1093,121 @@ def set_parameter(name, value, unit="mm", description=None, allow_errors=False):
     return _transaction(f"parametro {name}", op, bool(allow_errors))
 
 
+# ---------------------------------------------------------------- prova dei requisiti (0.8.1)
+#
+# try_parameters cambia uno o piu' parametri, ricalcola, misura e annulla sempre:
+# serve a verificare che un requisito ("fori a 10 mm dai bordi") resti vero quando
+# cambiano le quote principali. Non lascia traccia nel modello ne' nella cronologia.
+
+def _holes(body):
+    """Fori cilindrici completi del solido: centro, asse, diametro e distanza del centro
+    dai lati dell'ingombro nelle due direzioni perpendicolari all'asse (se l'asse e'
+    parallelo a X, Y o Z)."""
+    shape = body.Shape
+    groups = {}
+    for f in shape.Faces:
+        srf = _surface(f)
+        if srf is None or type(srf).__name__ != "Cylinder":
+            continue
+        u0, u1, v0, v1 = f.ParameterRange
+        p = f.valueAt((u0 + u1) / 2, (v0 + v1) / 2)
+        n = f.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
+        ax, c = srf.Axis, srf.Center
+        radial = (p - c) - ax * ((p - c).dot(ax))
+        if radial.Length < 1e-9 or n.dot(radial) >= 0:  # superficie convessa: non e' un foro
+            continue
+        # centro del foro: proiezione dell'asse sul piano medio della faccia
+        mid = c + ax * ((p - c).dot(ax))
+        key = (round(abs(ax.x), 3), round(abs(ax.y), 3), round(abs(ax.z), 3),
+               round(mid.x - ax.x * mid.dot(ax), 2), round(mid.y - ax.y * mid.dot(ax), 2),
+               round(mid.z - ax.z * mid.dot(ax), 2), round(srf.Radius, 3))
+        g = groups.setdefault(key, {"span": 0.0, "axis": ax, "point": mid, "r": srf.Radius})
+        g["span"] += abs(u1 - u0)
+    bb = shape.BoundBox
+    lim = {"x": (bb.XMin, bb.XMax), "y": (bb.YMin, bb.YMax), "z": (bb.ZMin, bb.ZMax)}
+    out = []
+    for g in groups.values():
+        if g["span"] < 2 * math.pi - 1e-3:  # raccordi concavi e archi: non sono fori completi
+            continue
+        ax, pt = g["axis"], g["point"]
+        main = max(("x", abs(ax.x)), ("y", abs(ax.y)), ("z", abs(ax.z)), key=lambda t: t[1])
+        hole = {"center": [_r(pt.x), _r(pt.y), _r(pt.z)], "axis": [_r(ax.x), _r(ax.y), _r(ax.z)],
+                "diameter": _r(2 * g["r"])}
+        if main[1] > 1 - 1e-6:
+            coord = {"x": pt.x, "y": pt.y, "z": pt.z}
+            d = {}
+            for k in ("x", "y", "z"):
+                if k != main[0]:
+                    d[k + "-"] = _r(coord[k] - lim[k][0])
+                    d[k + "+"] = _r(lim[k][1] - coord[k])
+            hole["edge_distance"] = d
+            hole["min_edge_distance"] = min(d.values())
+        out.append(hole)
+    out.sort(key=lambda h: (h["center"][0], h["center"][1], h["center"][2]))
+    return out
+
+
+def _measure(doc):
+    bodies = {}
+    for b in doc.Objects:
+        if b.TypeId != "PartDesign::Body" or b.Shape.isNull() or not b.Shape.Solids:
+            continue
+        bb = b.Shape.BoundBox
+        bodies[b.Name] = {"volume_mm3": round(b.Shape.Volume, 3),
+                          "size": [_r(bb.XLength), _r(bb.YLength), _r(bb.ZLength)],
+                          "bbox": [_r(bb.XMin), _r(bb.YMin), _r(bb.ZMin), _r(bb.XMax), _r(bb.YMax), _r(bb.ZMax)],
+                          "holes": _holes(b)}
+    return bodies
+
+
+def try_parameters(values, body=None):
+    """Prova: imposta i parametri indicati ({nome: valore, ...}, unita' gia' presenti nel
+    foglio), ricalcola, misura ingombri, volumi e fori di ogni Body, poi annulla sempre.
+    Restituisce le misure prima e durante la prova e gli errori che la modifica darebbe."""
+    doc = _doc()
+    if not isinstance(values, dict) or not values:
+        raise ValueError("values: {nome_parametro: valore, ...}")
+    sh = _sheet(doc)
+    if sh is None:
+        raise ValueError("il documento non ha il foglio Parametri")
+    cells = {}
+    for name, value in values.items():
+        cell = _param_cell(sh, str(name))
+        if cell is None:
+            raise KeyError(f"parametro '{name}' inesistente")
+        cells[str(name)] = (cell, _content(float(value), _param_unit(sh, cell)))
+    if not doc.UndoMode:
+        doc.UndoMode = 1
+    before_valid = _snapshot(doc)
+    before = _measure(doc)
+    undo_top = list(doc.UndoNames)
+    doc.openTransaction("ClaudeCAD prova parametri")
+    try:
+        for name, (cell, content) in cells.items():
+            sh.set(cell, content)
+        doc.recompute()
+        diag = _diagnose(doc, before_valid)
+        during = _measure(doc)
+    finally:
+        doc.abortTransaction()
+        doc.recompute()
+    restored = _measure(doc) == before and list(doc.UndoNames) == undo_top
+    if body:
+        _obj(body)
+        before = {k: v for k, v in before.items() if k == body}
+        during = {k: v for k, v in during.items() if k == body}
+    label = "prova " + ", ".join(f"{k}={v}" for k, v in values.items())
+    _log_action(doc, label, "prova", None if restored else "modello non ripristinato")
+    res = {"ok": not diag["new_errors"], "values": {k: c.lstrip("=") for k, (_, c) in cells.items()},
+           "before": before, "trial": during, "restored": restored}
+    if diag["new_errors"]:
+        res["errors"] = diag["new_errors"]
+        res["probable_cause"] = diag.get("probable_cause")
+    if not restored:
+        res["warning"] = "il modello non e' tornato esattamente allo stato precedente: controlla con get_state"
+    return res
+
+
 def link_to_parameter(object, target, expression):
     """Collega una quota di sketch (nome/indice del vincolo) o una proprieta' di
     feature (es. Length) a un'espressione sui parametri."""
@@ -1103,10 +1220,17 @@ def link_to_parameter(object, target, expression):
         missing = [r for r in refs if r not in names]
         if missing:
             raise KeyError(f"parametri inesistenti: {', '.join(missing)}. Creali con set_parameter")
+        previous = _expressions(o).get(path.lstrip("."))
         o.setExpression(path, expr)
         errors, volumes = _recompute_report(doc)
         info = {"ok": not errors, "object": o.Name, "target": path, "linked": what,
                 "expression": expr, "errors": errors, "volumes_mm3": volumes}
+        if previous:
+            info["previous_expression"] = previous
+            freed = [n for n in sorted(set(re.findall(SHEET_NAME + r"\.(\w+)", previous)))
+                     if n in names and not _users(doc, n)]
+            if freed:
+                info["now_unused"] = freed
         if o.TypeId == "Sketcher::SketchObject":
             info["status"] = _sketch_report(o)
         else:
