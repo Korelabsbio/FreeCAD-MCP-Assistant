@@ -6,10 +6,11 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.7.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.8.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
-nella vista frontale).
+nella vista frontale). 0.8.0 (fasi del piano e registro delle operazioni) verificata con i test
+automatici e con una prova del pannello nella GUI, su FreeCAD 1.1.3 per Linux.
 
 ## Contenuto
 
@@ -98,6 +99,37 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
   È disattivato (con il motivo nel suggerimento) se dopo l'annullamento il
   modello o il piano sono cambiati e la cronologia di *Ripeti* non corrisponde più.
   Da chat: `restore_rolled_back_steps`.
+
+## Fasi del piano e registro delle operazioni (0.8.0)
+
+Prima della 0.8.0 il pannello si aggiornava solo quando cambiava il piano: le operazioni
+fatte senza un passo in corso non comparivano, e su un documento ripreso con un piano
+concluso `update_plan` rifiutava il piano nuovo (i passi eseguiti non si possono togliere).
+
+- **Registro**: ogni operazione di Claude che modifica il modello (riuscita, annullata
+  automaticamente o fallita), gli annulla, gli annullamenti e ripristini dei passi e i
+  salvataggi finiscono in `Meta["ClaudeCAD.log"]` (ultime 200 voci, si salva nel file).
+  Come il piano, i metadati non seguono l'undo e non creano transazioni: l'annullamento
+  dei passi non cambia. Export e screenshot non sono registrati (non modificano il
+  documento); le modifiche manuali nemmeno.
+- **Pannello**: nel suggerimento di ogni passo le operazioni eseguite durante il passo;
+  gruppo **Altre operazioni** con quelle fuori dai passi (↺ annullata automaticamente,
+  ✖ non eseguita, il messaggio nel suggerimento); gruppo **Fasi precedenti** (chiuso,
+  solo consultazione); in fondo l'ultima operazione. Il pannello compare da solo anche
+  su un documento senza piano, alla prima operazione registrata.
+- **Fasi**: `update_plan(..., new_phase=true)` archivia il piano attuale in
+  `Meta["ClaudeCAD.plan_history"]` e ne apre uno nuovo (fase 2, 3…). Se il piano attuale
+  è concluso (nessun passo pianificato o in corso) e i passi nuovi non lo conservano, la
+  fase nuova si apre da sola; se non è concluso il rifiuto suggerisce `new_phase`.
+  I passi delle fasi precedenti non si annullano dal pannello.
+- `get_plan(log_limit=20)` riporta anche fase, fasi precedenti e ultime operazioni
+  della fase corrente: le istruzioni del server chiedono di chiamarlo per primo su un
+  documento ripreso.
+- `save_document` azzera l'indicatore di modifiche della GUI: in FreeCAD 1.1.3 il
+  salvataggio dall'API non lo fa, e dopo un salvataggio di Claude FreeCAD chiedeva di
+  salvare alla chiusura (e `get_state` riportava `unsaved_changes`). Una voce del
+  registro scritta dopo il salvataggio (operazione annullata, annulla) segna di nuovo il
+  documento come modificato: il registro fa parte del file.
 
 ## Più corpi nello stesso documento (0.5.4)
 
@@ -378,12 +410,12 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`255/255 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 21 corpi,
-42 tavole, 16 filettature e quote, 23 robustezza, 15 limiti 0.6.3–0.6.4, 16 assiemi).
+`275/275 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro,
+21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 16 assiemi).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server
 sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga
-rifiutato. Il pannello grafico non è coperto: va provato a mano.
+rifiutato. Il pannello grafico non è coperto dai test automatici: va provato a mano.
 
 ## Installazione e aggiornamento con lo script
 

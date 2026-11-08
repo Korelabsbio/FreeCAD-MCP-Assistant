@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -22,11 +22,18 @@ mcp = _Server(
         "altrimenti crea un documento nuovo. Un Body aggiunto a un documento esistente va "
         "posizionato (set_body_placement o align_bodies) e verificato con "
         "check_interference. "
-        "Flusso: 1) proponi all'utente un piano (body, sketch, piani di appoggio, "
+        "Flusso: 0) su un documento gia' esistente (aperto o ripreso) chiama prima "
+        "get_plan: mostra il piano, le fasi precedenti e le ultime operazioni; "
+        "1) proponi all'utente un piano (body, sketch, piani di appoggio, "
         "operazioni) e attendi conferma; dopo la conferma scrivilo con update_plan "
-        "(lo vede nel pannello di FreeCAD); per ogni passo chiama set_step_status "
+        "(lo vede nel pannello di FreeCAD); se il documento ha gia' un piano e il "
+        "lavoro e' nuovo usa update_plan con new_phase=true (il piano precedente resta "
+        "consultabile come fase precedente), se continua lo stesso lavoro aggiungi i "
+        "passi in coda; per ogni passo chiama set_step_status "
         "'in_progress' PRIMA di eseguirlo e 'done' (con gli oggetti creati) o 'error' "
-        "(con nota) dopo; 2) sketch sui piani di origine del Body o "
+        "(con nota) dopo. Ogni operazione e' registrata nel pannello: quelle senza un "
+        "passo in corso compaiono tra le 'Altre operazioni'; "
+        "2) sketch sui piani di origine del Body o "
         "su piani datum (create_datum_plane), mai su facce di solidi; 3) dopo ogni "
         "modifica di uno sketch leggi lo stato: non creare solidi finche' "
         "fully_constrained non e' true; 4) dai un nome a ogni vincolo dimensionale; "
@@ -540,13 +547,18 @@ def mirror(features: list[str], plane: str, label: str | None = None) -> str:
 # ------------------------------------------------------------ piano
 
 @mcp.tool()
-def update_plan(title: str, steps: list[dict]) -> str:
+def update_plan(title: str, steps: list[dict], new_phase: bool = False) -> str:
     """Scrive o aggiorna il piano mostrato nel pannello di FreeCAD (salvato nel file).
     steps, nell'ordine: [{"id": "1", "title": "Sketch disco Ø80 su XY"},
     {"id": "1.1", "title": "Pad 10 mm", "parent": "1"}, ...]. I passi gia' avviati,
     eseguiti o in errore devono restare con lo stesso titolo; quelli pianificati si
-    possono modificare, riordinare o togliere; se ne possono aggiungere."""
-    return _out(_call("update_plan", title, steps))
+    possono modificare, riordinare o togliere; se ne possono aggiungere.
+    new_phase=true: lavoro nuovo su un documento che ha gia' un piano; il piano attuale
+    viene archiviato come fase precedente e i passi ripartono da capo. Se il piano
+    attuale e' concluso e i passi nuovi non lo conservano, la fase nuova si apre da
+    sola (risposta: new_phase). I passi delle fasi precedenti non si annullano con
+    rollback_to_step: usa undo o modifiche mirate."""
+    return _out(_call("update_plan", title, steps, bool(new_phase)))
 
 
 @mcp.tool()
@@ -559,9 +571,12 @@ def set_step_status(id: str, status: str, objects: list[str] | None = None,
 
 
 @mcp.tool()
-def get_plan() -> str:
-    """Piano corrente con stati, oggetti collegati e oggetti non piu' presenti."""
-    return _out(_call("get_plan"))
+def get_plan(log_limit: int = 20) -> str:
+    """Piano corrente (con fase) con stati, oggetti collegati e oggetti non piu'
+    presenti; fasi precedenti; ultime log_limit operazioni registrate nella fase
+    corrente (esito: ok, annullata, errore) e quante sono fuori dai passi del piano.
+    Chiamalo per primo quando riprendi un documento esistente."""
+    return _out(_call("get_plan", int(log_limit)))
 
 
 @mcp.tool()

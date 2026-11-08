@@ -1,6 +1,8 @@
 """Pannello "Piano ClaudeCAD": mostra il piano del documento attivo come albero.
 
-- si aggiorna da solo (controllo ogni 700 ms della revisione del piano);
+- si aggiorna da solo (controllo ogni 700 ms della revisione del piano e del registro);
+- "Altre operazioni": operazioni di Claude fuori dai passi (registro nel documento);
+- "Fasi precedenti": piani archiviati quando inizia un lavoro nuovo;
 - clic su un passo: seleziona gli oggetti collegati nella vista 3D;
 - menu contestuale: "Annulla da questo passo in poi..." con conferma e
   "Ripristina i passi annullati" (solo subito dopo un annullamento).
@@ -21,7 +23,30 @@ STATUS_LOOK = {
     "skipped": ("–", "saltato", "#a0a0a0"),
 }
 
+OUTCOME_LOOK = {
+    "ok": ("•", "#2e8b57", "eseguita"),
+    "ok_errori": ("!", "#d68910", "eseguita con errori consentiti"),
+    "annullata": ("↺", "#c0392b", "annullata automaticamente: rendeva non valido il modello"),
+    "errore": ("✖", "#c0392b", "non eseguita"),
+}
+
 _dock = None
+
+
+def _entry_text(e):
+    icon = OUTCOME_LOOK.get(e.get("outcome"), ("?",))[0]
+    return f"{icon} {e['time'][11:16]}  {e['label']}"
+
+
+def _entry_item(e):
+    icon, color, text = OUTCOME_LOOK.get(e.get("outcome"), ("?", "#000000", e.get("outcome")))
+    item = QtGui.QTreeWidgetItem([_entry_text(e)])
+    item.setForeground(0, QtGui.QBrush(QtGui.QColor(color)))
+    tip = [f"{e['time']} – {text}"]
+    if e.get("message"):
+        tip.append(e["message"])
+    item.setToolTip(0, "\n".join(tip))
+    return item
 
 
 class PlanPanel(QtGui.QWidget):
@@ -43,6 +68,9 @@ class PlanPanel(QtGui.QWidget):
         self.tree.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemClicked.connect(self._select)
+        self._open = {}  # stato aperto/chiuso dei gruppi, mantenuto tra un aggiornamento e l'altro
+        self.tree.itemExpanded.connect(lambda it: self._remember(it, True))
+        self.tree.itemCollapsed.connect(lambda it: self._remember(it, False))
         layout.addWidget(self.tree)
         self.summary = QtGui.QLabel("")
         layout.addWidget(self.summary)
@@ -67,43 +95,103 @@ class PlanPanel(QtGui.QWidget):
             self.summary.setText("")
             return
         try:
-            view = ops._plan_view(doc, ops._load_plan(doc))["plan"]
+            plan = ops._load_plan(doc)
+            view = ops._plan_view(doc, plan)["plan"]
+            logv = ops._log_view(doc, plan, 0)
+            history = ops._load_history(doc)
         except Exception as e:
             self.title.setText(f"Piano illeggibile: {e}")
             return
         if view is None:
             self.title.setText(f"{doc.Label}: nessun piano")
-            self.summary.setText("")
-            return
-        self.title.setText(f"Piano: {view['title']}")
-        items = {}
-        for s in view["steps"]:
-            icon, text, color = STATUS_LOOK.get(s["status"], ("?", s["status"], "#000000"))
-            item = QtGui.QTreeWidgetItem([f"{icon} {s['id']}  {s['title']}"])
-            item.setData(0, QtCore.Qt.UserRole, s["id"])
-            item.setForeground(0, QtGui.QBrush(QtGui.QColor(color)))
-            tip = [f"Stato: {text}"]
-            if s.get("objects"):
-                tip.append("Oggetti: " + ", ".join(s["objects"]))
-            if s.get("missing_objects"):
-                tip.append("Oggetti non piu' presenti: " + ", ".join(s["missing_objects"]))
-            if s.get("note"):
-                tip.append("Nota: " + s["note"])
-            item.setToolTip(0, "\n".join(tip))
-            parent = items.get(s.get("parent"))
-            if parent is not None:
-                parent.addChild(item)
-            else:
-                self.tree.addTopLevelItem(item)
-            items[s["id"]] = item
-        for it in items.values():
-            it.setExpanded(True)
-        self.tree.expandAll()
-        c = view["counts"]
-        self.summary.setText(f"{c['done']} eseguiti, {c['in_progress']} in corso, "
-                             f"{c['planned']} pianificati, {c['error']} in errore")
-        if _dock is not None and not _dock.isVisible() and force is False and self._first_plan(doc):
+        else:
+            phase = plan.get("phase", 1)
+            self.title.setText(f"Piano{f' (fase {phase})' if phase > 1 else ''}: {view['title']}")
+            items = {}
+            for s in view["steps"]:
+                icon, text, color = STATUS_LOOK.get(s["status"], ("?", s["status"], "#000000"))
+                item = QtGui.QTreeWidgetItem([f"{icon} {s['id']}  {s['title']}"])
+                item.setData(0, QtCore.Qt.UserRole, s["id"])
+                item.setForeground(0, QtGui.QBrush(QtGui.QColor(color)))
+                tip = [f"Stato: {text}"]
+                if s.get("objects"):
+                    tip.append("Oggetti: " + ", ".join(s["objects"]))
+                if s.get("missing_objects"):
+                    tip.append("Oggetti non piu' presenti: " + ", ".join(s["missing_objects"]))
+                if s.get("note"):
+                    tip.append("Nota: " + s["note"])
+                done_ops = logv["by_step"].get(s["id"], [])
+                if done_ops:
+                    tip.append("Operazioni:")
+                    tip += [f"  {_entry_text(e)}" for e in done_ops[-15:]]
+                item.setToolTip(0, "\n".join(tip))
+                parent = items.get(s.get("parent"))
+                if parent is not None:
+                    parent.addChild(item)
+                else:
+                    self.tree.addTopLevelItem(item)
+                items[s["id"]] = item
+            for it in items.values():
+                it.setExpanded(True)
+        other = logv["out_of_plan"]
+        if other:
+            node = self._group("other", f"Altre operazioni ({len(other)})", True,
+                               "Operazioni di Claude fuori dai passi del piano: piccole modifiche, "
+                               "annullamenti, salvataggi.\nLe modifiche fatte a mano non sono registrate.")
+            for e in other[-30:]:
+                node.addChild(_entry_item(e))
+            self._expand(node)
+        if history:
+            node = self._group("history", f"Fasi precedenti ({len(history)})", False,
+                               "Piani conclusi o sostituiti da una fase nuova (solo consultazione)")
+            for h in reversed(history):
+                c = h["counts"]
+                ph = QtGui.QTreeWidgetItem([f"Fase {h['phase']}: {h['title']}"])
+                ph.setToolTip(0, f"Chiusa il {h['closed']}\n{c['done']} eseguiti, {c['error']} in errore, "
+                                 f"{c['planned']} non eseguiti")
+                ph.setData(0, QtCore.Qt.UserRole + 1, f"phase{h['phase']}")
+                for st in h["steps"]:
+                    icon, text, color = STATUS_LOOK.get(st["status"], ("?", st["status"], "#000000"))
+                    si = QtGui.QTreeWidgetItem([f"{icon} {st['id']}  {st['title']}"])
+                    si.setForeground(0, QtGui.QBrush(QtGui.QColor(color)))
+                    si.setToolTip(0, f"Stato: {text}" + (f"\nNota: {st['note']}" if st.get("note") else ""))
+                    ph.addChild(si)
+                node.addChild(ph)
+                ph.setExpanded(self._open.get(f"phase{h['phase']}", False))
+            self._expand(node)
+        if view is not None:
+            c = view["counts"]
+            text = (f"{c['done']} eseguiti, {c['in_progress']} in corso, "
+                    f"{c['planned']} pianificati, {c['error']} in errore")
+        else:
+            text = ""
+        last = ops._load_log(doc)["entries"][-1:] if logv["total"] else []
+        if last:
+            text += ("\n" if text else "") + f"Ultima operazione: {_entry_text(last[0])}"
+        self.summary.setText(text)
+        if (_dock is not None and not _dock.isVisible() and force is False
+                and (view is not None or logv["total"]) and self._first_plan(doc)):
             _dock.show()
+
+    def _group(self, key, title, default_open, tip):
+        node = QtGui.QTreeWidgetItem([title])
+        font = node.font(0)
+        font.setBold(True)
+        node.setFont(0, font)
+        node.setToolTip(0, tip)
+        node.setData(0, QtCore.Qt.UserRole + 1, key)
+        self.tree.addTopLevelItem(node)
+        node.setData(0, QtCore.Qt.UserRole + 2, default_open)
+        return node
+
+    def _expand(self, node):
+        key = node.data(0, QtCore.Qt.UserRole + 1)
+        node.setExpanded(self._open.get(key, bool(node.data(0, QtCore.Qt.UserRole + 2))))
+
+    def _remember(self, item, opened):
+        key = item.data(0, QtCore.Qt.UserRole + 1)
+        if key:
+            self._open[key] = opened
 
     def _first_plan(self, doc):
         key = "_claudecad_shown_" + doc.Name

@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 EXPORTED = [
     "version",
@@ -261,20 +261,22 @@ def _transaction(label, fn, allow_errors=False):
         result = fn(doc)
         doc.recompute()
         diag = _diagnose(doc, before)
-    except Exception:
+    except Exception as e:
         doc.abortTransaction()
         doc.recompute()
+        _log_action(doc, label, "errore", str(e), seq)
         raise
     if diag["new_errors"] and not allow_errors:
         doc.abortTransaction()
         doc.recompute()
         cause = diag.get("probable_cause") or diag["new_errors"][0]
-        raise ModelError(
-            f"operazione '{label}' annullata: rende non valido {cause['label']} "
-            f"({cause.get('status', 'errore')}). Il modello e' tornato allo stato precedente.",
-            {"rolled_back": True, **diag})
+        msg = (f"operazione '{label}' annullata: rende non valido {cause['label']} "
+               f"({cause.get('status', 'errore')}). Il modello e' tornato allo stato precedente.")
+        _log_action(doc, label, "annullata", msg, seq)
+        raise ModelError(msg, {"rolled_back": True, **diag})
     doc.commitTransaction()
     _note_first_seq(doc, seq)
+    _log_action(doc, label, "ok_errori" if diag["new_errors"] else "ok", None, seq)
     if isinstance(result, dict):
         notable = any(diag.get(k) for k in ("new_errors", "resolved", "persistent_errors",
                                              "drawing_errors", "volumes_mm3"))
@@ -826,6 +828,8 @@ def undo(steps=1):
         done.append(names[0])
         doc.undo()
     doc.recompute()
+    if done:
+        _log_action(doc, "annulla: " + "; ".join(_short_undo(n) for n in done), "ok")
     return {"ok": True, "undone": done}
 
 
@@ -841,11 +845,29 @@ def save_document(path=None, overwrite=False):
         ok, real, root = _inside_root(doc.FileName)
         if not ok:
             raise PermissionError(f"il file del documento e' fuori dalla cartella di lavoro {root}: {real}")
+        _log_action(doc, f"salva {os.path.basename(real)}", "ok")
         doc.save()
+        _mark_saved(doc)
         return {"ok": True, "path": real}
     target = _target_path(path, (".fcstd",), bool(overwrite))
+    _log_action(doc, f"salva come {os.path.basename(target)}", "ok")
     doc.saveAs(target)
+    _mark_saved(doc)
     return {"ok": True, "path": target}
+
+
+def _mark_saved(doc):
+    """Il salvataggio dall'API non azzera l'indicatore di modifiche della GUI
+    (FreeCAD 1.1.3): senza questo, chiudendo FreeCAD chiederebbe di salvare un file
+    appena salvato e get_state riporterebbe unsaved_changes."""
+    if App.GuiUp:
+        try:
+            import FreeCADGui
+            g = FreeCADGui.getDocument(doc.Name)
+            if g is not None:
+                g.Modified = False
+        except Exception:
+            pass
 
 
 def export(path, objects=None, overwrite=False, stl_tolerance_mm=0.05):
@@ -1601,12 +1623,106 @@ def _save_plan(doc, plan):
 
 
 def plan_revision(doc=None):
-    """Usato dal pannello per sapere se ridisegnare."""
+    """Usato dal pannello per sapere se ridisegnare: cambia con il piano e con il registro."""
     doc = doc or App.ActiveDocument
     if doc is None:
         return None
     p = _load_plan(doc)
-    return (doc.Name, p.get("rev") if p else None)
+    return (doc.Name, p.get("rev") if p else None, _load_log(doc)["n"])
+
+
+# ---------------------------------------------------------------- registro delle azioni (0.8.0)
+#
+# Ogni operazione di Claude (riuscita, annullata automaticamente o fallita) finisce nel
+# registro, nei metadati del documento: si salva con il file e il pannello lo mostra.
+# Le operazioni fatte senza un passo in corso compaiono come "fuori piano".
+# I metadati non seguono l'undo e non sono transazioni: il registro non interferisce
+# con l'annullamento dei passi. Le modifiche manuali dell'utente non sono registrate.
+
+LOG_KEY = "ClaudeCAD.log"
+HISTORY_KEY = "ClaudeCAD.plan_history"
+LOG_MAX = 200
+HISTORY_MAX = 50
+
+
+def _load_log(doc):
+    raw = dict(doc.Meta).get(LOG_KEY)
+    if not raw:
+        return {"n": 0, "entries": []}
+    try:
+        log = json.loads(raw)
+        log.setdefault("n", 0)
+        log.setdefault("entries", [])
+        return log
+    except Exception:
+        return {"n": 0, "entries": []}
+
+
+def _short_undo(name):
+    return _SEQ_RE.sub("", name or "")
+
+
+def _log_action(doc, label, outcome, message=None, seq=None):
+    """Aggiunge una voce al registro. Non deve mai far fallire l'operazione."""
+    try:
+        import time
+        plan = _load_plan(doc)
+        step = None
+        if plan:
+            running = [st["id"] for st in plan["steps"]
+                       if st["status"] == "in_progress" and st.get("session") == SESSION]
+            step = running[-1] if running else None
+        log = _load_log(doc)
+        log["n"] += 1
+        log["entries"].append({
+            "n": log["n"], "time": time.strftime("%Y-%m-%d %H:%M:%S"), "session": SESSION,
+            "seq": seq, "label": str(label), "outcome": outcome, "step": step,
+            "phase": (plan or {}).get("phase", 1) if plan else 0,
+            "message": (str(message)[:400] if message else None)})
+        log["entries"] = log["entries"][-LOG_MAX:]
+        meta = dict(doc.Meta)
+        meta[LOG_KEY] = json.dumps(log, ensure_ascii=False)
+        doc.Meta = meta
+    except Exception:
+        pass
+
+
+def _load_history(doc):
+    raw = dict(doc.Meta).get(HISTORY_KEY)
+    try:
+        return json.loads(raw) if raw else []
+    except Exception:
+        return []
+
+
+def _archive_plan(doc, plan):
+    import time
+    hist = _load_history(doc)
+    counts = {st: sum(1 for s in plan["steps"] if s["status"] == st) for st in STATUSES}
+    hist.append({"phase": plan.get("phase", 1), "title": plan["title"],
+                 "closed": time.strftime("%Y-%m-%d %H:%M:%S"),
+                 "log_start": plan.get("log_start", 0), "log_end": _load_log(doc)["n"],
+                 "counts": counts,
+                 "steps": [{k: s.get(k) for k in ("id", "title", "parent", "status", "objects", "note")}
+                           for s in plan["steps"]]})
+    hist = hist[-HISTORY_MAX:]
+    meta = dict(doc.Meta)
+    meta[HISTORY_KEY] = json.dumps(hist, ensure_ascii=False)
+    doc.Meta = meta
+
+
+def _log_view(doc, plan, limit=20):
+    """Voci del registro della fase corrente (dall'inizio del piano attuale)."""
+    log = _load_log(doc)
+    start = plan.get("log_start", 0) if plan else 0
+    current = [e for e in log["entries"] if e["n"] > start]
+    out = [e for e in current if not e.get("step")]
+    by_step = {}
+    for e in current:
+        if e.get("step"):
+            by_step.setdefault(e["step"], []).append(e)
+    return {"entries": current[-int(limit):] if limit else [], "out_of_plan": out,
+            "by_step": by_step, "total": log["n"]}
 
 
 def _step(plan, step_id):
@@ -1629,16 +1745,51 @@ def _plan_view(doc, plan):
                                  "counts": counts}}
 
 
-def get_plan():
+def get_plan(log_limit=20):
+    """Piano corrente, fasi precedenti e registro delle operazioni della fase corrente."""
     doc = _doc()
-    return _plan_view(doc, _load_plan(doc))
+    plan = _load_plan(doc)
+    res = _plan_view(doc, plan)
+    lv = _log_view(doc, plan, log_limit)
+    if res["plan"] is not None:
+        res["plan"]["phase"] = plan.get("phase", 1)
+    res["history"] = [{"phase": h["phase"], "title": h["title"], "closed": h["closed"],
+                       "counts": h["counts"]} for h in _load_history(doc)]
+    res["log"] = lv["entries"]
+    res["out_of_plan_count"] = len(lv["out_of_plan"])
+    return res
 
 
-def update_plan(title, steps):
+def _concluded(plan):
+    return all(s["status"] in ("done", "skipped", "error") for s in plan["steps"])
+
+
+def update_plan(title, steps, new_phase=False):
     """Scrive o aggiorna il piano. steps: [{"id", "title", "parent"?}] nell'ordine voluto.
-    I passi gia' avviati, eseguiti o in errore devono restare, con lo stesso titolo."""
+    I passi gia' avviati, eseguiti o in errore devono restare, con lo stesso titolo.
+    new_phase=True archivia il piano attuale e ne apre uno nuovo (lavoro nuovo su un
+    documento esistente). Se il piano attuale e' concluso e i passi nuovi non lo
+    conservano, la nuova fase si apre da sola."""
     doc = _doc()
-    old = _load_plan(doc) or {"title": title, "steps": [], "rev": 0}
+    current = _load_plan(doc)
+    if current is not None and not new_phase:
+        try:
+            _check_plan_update(current, steps)
+        except PermissionError as e:
+            if not _concluded(current):
+                raise PermissionError(f"{e}. Se inizi un lavoro nuovo, usa new_phase=true: "
+                                      "il piano attuale viene archiviato come fase precedente")
+            new_phase = "auto"
+    phase_info = None
+    if current is not None and new_phase:
+        _archive_plan(doc, current)
+        phase_info = {"archived_phase": current.get("phase", 1), "auto": new_phase == "auto"}
+        old = {"title": title, "steps": [], "rev": current.get("rev", 0),
+               "phase": current.get("phase", 1) + 1, "log_start": _load_log(doc)["n"]}
+    elif current is None:
+        old = {"title": title, "steps": [], "rev": 0, "phase": 1, "log_start": _load_log(doc)["n"]}
+    else:
+        old = current
     old_by_id = {s["id"]: s for s in old["steps"]}
     new_steps, seen = [], set()
     for raw in steps:
@@ -1669,9 +1820,30 @@ def update_plan(title, steps):
                 raise ValueError(f"il passo {s['id']} ha parent '{s['parent']}' inesistente")
             if ids.index(s["parent"]) > ids.index(s["id"]):
                 raise ValueError(f"il parent {s['parent']} deve precedere il passo {s['id']}")
-    plan = _save_plan(doc, {"title": str(title), "steps": new_steps, "rev": old.get("rev", 0)})
+    plan = _save_plan(doc, {"title": str(title), "steps": new_steps, "rev": old.get("rev", 0),
+                            "phase": old.get("phase", 1), "log_start": old.get("log_start", 0)})
     # last_rollback non viene copiato: modificare il piano disattiva il ripristino
-    return _plan_view(doc, plan)
+    res = _plan_view(doc, plan)
+    res["plan"]["phase"] = plan["phase"]
+    if phase_info:
+        res["new_phase"] = phase_info
+    return res
+
+
+def _check_plan_update(old, steps):
+    """Solleva PermissionError se steps toglie o rinomina passi bloccati di old."""
+    old_by_id = {s["id"]: s for s in old["steps"]}
+    seen = set()
+    for raw in steps:
+        sid = str(raw.get("id", "")).strip()
+        seen.add(sid)
+        prev = old_by_id.get(sid)
+        if prev and prev["status"] in _LOCKED and prev["title"] != str(raw.get("title", "")).strip():
+            raise PermissionError(f"il passo {sid} e' {prev['status']}: il titolo non si puo' cambiare")
+    for sid, prev in old_by_id.items():
+        if sid not in seen and prev["status"] in _LOCKED:
+            raise PermissionError(f"il passo {sid} e' {prev['status']} e non si puo' togliere dal piano; "
+                                  "usa rollback_to_step per annullarlo")
 
 
 def set_step_status(id, status, objects=None, note=None):
@@ -1791,6 +1963,7 @@ def rollback_to_step(id, force=False):
     res = _plan_view(doc, plan)
     res.update(undone=undone, reset_steps=reset, volumes_mm3=_volumes(doc),
                restorable=bool(undone))
+    _log_action(doc, f"annulla dal passo {target['id']} in poi ({len(undone)} operazioni)", "ok")
     return res
 
 
@@ -1838,6 +2011,7 @@ def restore_rolled_back_steps():
     plan = _save_plan(doc, plan)
     res = _plan_view(doc, plan)
     res.update(redone=redone, restored_steps=list(by_id), volumes_mm3=_volumes(doc))
+    _log_action(doc, f"ripristina i passi annullati ({len(redone)} operazioni)", "ok")
     return res
 
 

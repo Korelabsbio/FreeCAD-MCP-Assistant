@@ -15,6 +15,13 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   set_step_status in_progress PRIMA di eseguirlo, poi done con gli oggetti
   creati, oppure error con una nota. Se il piano cambia, aggiornalo con
   update_plan prima di procedere.
+- Su un documento già esistente (aperto o ripreso) chiama per prima cosa
+  get_plan: piano, fasi precedenti e ultime operazioni. Se il lavoro
+  richiesto è nuovo, dopo la conferma scrivi il piano con update_plan e
+  new_phase=true; se continua lo stesso lavoro, aggiungi i passi in coda.
+  Anche le piccole modifiche passano da un piano confermato: le
+  operazioni senza un passo in corso compaiono nel pannello solo tra le
+  "Altre operazioni".
 - Sketch solo sui piani di origine del Body o su piani datum, mai su
   facce di solidi.
 - Ogni vincolo dimensionale ha un nome.

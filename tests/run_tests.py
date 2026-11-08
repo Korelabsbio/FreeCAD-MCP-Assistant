@@ -538,6 +538,104 @@ def run_plan():
           App.ActiveDocument.getObject(extra) is None and len(rb["undone"]) == 1, rb["undone"])
 
 
+def run_plan_080():
+    print("\n--- Fasi del piano e registro delle operazioni (0.8.0)")
+    o.new_document("PH")
+    d = App.ActiveDocument
+    body = o.create_body("Blocco")["body"]
+    gp = o.get_plan()
+    check("senza piano: operazione registrata fuori piano",
+          gp["plan"] is None and gp["out_of_plan_count"] == 1 and gp["log"][-1]["step"] is None, gp)
+    rev0 = o.plan_revision()
+    pl = o.update_plan("blocco", [{"id": "1", "title": "Blocco 40x25x10"},
+                                  {"id": "2", "title": "Raccordi"}])
+    check("primo piano: fase 1, registro della fase vuoto",
+          pl["plan"]["phase"] == 1 and o.get_plan()["out_of_plan_count"] == 0, pl)
+    o.set_step_status("1", "in_progress")
+    sk = o.create_sketch(body, "XY_Plane")["sketch"]
+    rect(sk, 0, 0, 40, 25)
+    pad = o.pad(sk, 10, False, False, "Base")["feature"]["name"]
+    o.set_step_status("1", "done", [sk, pad])
+    lg = o.get_plan(50)["log"]
+    check("operazioni del passo registrate con il passo",
+          len(lg) >= 3 and all(e["step"] == "1" and e["outcome"] == "ok" for e in lg), lg)
+    check("revisione del pannello cambia con il registro", o.plan_revision() != rev0)
+    undo_before = list(d.UndoNames)
+    names = [e["name"] for e in o.find_edges({"parallel_to": "z"}, None)["edges"]]
+    expect_error("raccordo troppo grande annullato", lambda: o.fillet(names, 30, "Troppo", None), "ModelError")
+    gp = o.get_plan()
+    last = gp["log"][-1]
+    check("operazione annullata registrata fuori piano con il messaggio",
+          last["outcome"] == "annullata" and last["step"] is None and "annullata" in (last["message"] or "")
+          and gp["out_of_plan_count"] == 1, last)
+    check("il registro non tocca la cronologia di undo", list(d.UndoNames) == undo_before,
+          (d.UndoNames[:3], undo_before[:3]))
+    o.set_step_status("2", "in_progress")
+    fl = o.fillet(names, 2, "Raccordi", None)["feature"]["name"]
+    o.set_step_status("2", "done", [fl])
+    o.undo(1)
+    check("annulla registrato", o.get_plan()["log"][-1]["label"].startswith("annulla: "), o.get_plan()["log"][-1])
+    o.set_step_status("2", "skipped")
+    # piano concluso: un piano nuovo che non conserva i passi apre da solo la fase 2
+    r = o.update_plan("smussi", [{"id": "1", "title": "Smusso spigolo"}])
+    check("piano concluso: fase nuova automatica",
+          r["plan"]["phase"] == 2 and r.get("new_phase", {}).get("auto") is True, r)
+    gp = o.get_plan()
+    check("fase precedente archiviata", len(gp["history"]) == 1 and gp["history"][0]["title"] == "blocco"
+          and gp["history"][0]["counts"]["done"] == 1, gp["history"])
+    check("fase nuova: registro della fase vuoto", gp["log"] == [] and gp["out_of_plan_count"] == 0, gp["log"])
+    # piano non concluso: rifiuto con l'indicazione di new_phase
+    o.set_step_status("1", "in_progress")
+    try:
+        o.update_plan("altro", [{"id": "1", "title": "Diverso"}])
+        check("piano non concluso: rifiuto", False, "nessun errore")
+    except PermissionError as e:
+        check("piano non concluso: rifiuto che suggerisce new_phase", "new_phase" in str(e), str(e))
+    ed = o.find_edges({"parallel_to": "z"}, None)["edges"][0]["name"]
+    ch = o.chamfer([ed], 1, None, None, "Smusso")["feature"]["name"]
+    o.set_step_status("1", "done", [ch])
+    r = o.update_plan("fori", [{"id": "1", "title": "Piano extra"}], True)
+    check("new_phase esplicito: fase 3", r["plan"]["phase"] == 3 and r["new_phase"]["auto"] is False, r)
+    o.set_step_status("1", "in_progress")
+    ex = o.create_datum_plane(body, "XY_Plane", 20, 0, 0, "Extra")["plane"]
+    o.set_step_status("1", "done", [ex])
+    rb = o.rollback_to_step("1", False)
+    check("annullamento dei passi nella fase nuova",
+          d.getObject(ex) is None and d.getObject(ch) is not None and len(rb["undone"]) == 1, rb["undone"])
+    check("annullamento registrato tra le altre operazioni",
+          o.get_plan()["log"][-1]["label"].startswith("annulla dal passo 1"), o.get_plan()["log"][-1])
+    # persistenza
+    path = o.save_document("prove/fasi.FCStd", False)["path"]
+    App.closeDocument(d.Name)
+    doc = App.openDocument(path)
+    App.setActiveDocument(doc.Name)
+    gp = o.get_plan(100)
+    check("dopo riapertura: fase, fasi precedenti e registro presenti",
+          gp["plan"]["phase"] == 3 and len(gp["history"]) == 2
+          and gp["log"][-1]["label"].startswith("salva come"), (gp["plan"]["phase"], gp["history"], gp["log"][-2:]))
+    # limite del registro
+    for i in range(LOG_EXTRA):
+        o._log_action(doc, f"prova {i}", "ok")
+    lg = o._load_log(doc)
+    check("registro limitato alle ultime voci", len(lg["entries"]) == o.LOG_MAX and lg["entries"][-1]["n"] == lg["n"],
+          (len(lg["entries"]), lg["n"]))
+    # piano scritto da una versione precedente (senza fase e senza inizio del registro)
+    import json as _json
+    meta = dict(doc.Meta)
+    meta[o.PLAN_KEY] = _json.dumps({"title": "vecchio", "rev": 4,
+                                     "steps": [{"id": "1", "title": "x", "status": "done", "objects": [],
+                                                "note": None, "session": None, "first_seq": None}]})
+    meta.pop(o.HISTORY_KEY, None)
+    doc.Meta = meta
+    gp = o.get_plan()
+    check("piano di una versione precedente letto come fase 1", gp["plan"]["phase"] == 1, gp["plan"])
+    r = o.update_plan("nuovo", [{"id": "1", "title": "y"}])
+    check("piano di una versione precedente: fase nuova automatica", r["plan"]["phase"] == 2, r["plan"])
+
+
+LOG_EXTRA = 210
+
+
 def ring(body, ro, ri, h, label):
     s = o.create_sketch(body, "XY_Plane")["sketch"]
     o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": ro},
@@ -1050,6 +1148,18 @@ def run_robustness():
         time.sleep(0.02)
     check("dopo la ricarica il server usa il codice nuovo",
           ok_call.get("r", {}).get("ok") is True, ok_call)
+    def via_rpc(fn):
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", fn()))
+        th.start()
+        while th.is_alive():
+            rpc._drain()
+            time.sleep(0.02)
+        return box.get("r", {})
+    gp = via_rpc(lambda: proxy.get_plan(5))
+    up = via_rpc(lambda: proxy.update_plan("fase via rpc", [{"id": "1", "title": "nuovo"}], True))
+    check("get_plan(log_limit) e update_plan(new_phase) via XML-RPC",
+          gp.get("ok") and len(gp.get("log", [])) <= 5 and up.get("ok") and up.get("new_phase"), (gp, up))
     rpc._queue.put(rpc._Call("finta", lambda: None, ()))
     expect_error("ricarica rifiutata con chiamate in coda", rpc.reload_addon, "RuntimeError")
     rpc._drain()
@@ -1262,6 +1372,7 @@ try:
     run_params()
     run_features()
     run_plan()
+    run_plan_080()
     run_assembly()
     run_drawing()
     run_drawing_threads()
