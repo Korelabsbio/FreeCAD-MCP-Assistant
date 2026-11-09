@@ -6,12 +6,12 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.8.1**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.9.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
 nella vista frontale). 0.8.0 (fasi del piano e registro delle operazioni) verificata con i test
-automatici e con una prova del pannello nella GUI, su FreeCAD 1.1.3 per Linux; 0.8.1 con i test
-automatici, con e senza GUI.
+automatici e con una prova del pannello nella GUI, su FreeCAD 1.1.3 per Linux; 0.8.1 e 0.9.0 con i test
+automatici, con e senza GUI (0.9.0 anche con screenshot delle feature nuove).
 
 ## Contenuto
 
@@ -27,7 +27,7 @@ automatici, con e senza GUI.
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (68)
+## Strumenti (73)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -37,6 +37,7 @@ automatici, con e senza GUI.
 | Sketch | `create_sketch`, `add_geometry`, `add_constraints`, `set_datum`, `delete_constraints`, `delete_geometry` |
 | Feature | `pad`, `pocket` (anche `through_all`), `edit_feature`, `revolve`, `groove`, `hole` |
 | Spigoli | `find_edges`, `fillet`, `chamfer` |
+| Feature avanzate | `thickness`, `draft`, `loft`, `sweep`, `helix` |
 | Pattern | `linear_pattern`, `polar_pattern`, `mirror` |
 | File | `save_document`, `export` (STEP, STL) |
 | Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters`, `try_parameters` |
@@ -77,6 +78,32 @@ feature (es. `Pad.Length`) si collegano ai parametri con espressioni come
   Fondo piatto.
 - `linear_pattern` (una o due direzioni, estensione o passo), `polar_pattern`, `mirror`.
 - Raggi, smussi, diametri, numero di copie si collegano ai parametri con `link_to_parameter`.
+
+## Feature avanzate di Part Design (0.9.0)
+
+Comportamenti misurati su FreeCAD 1.1.3 (test automatici):
+
+- `thickness(faces, thickness_mm, inward, join)`: svuotamento. Le facce indicate (da
+  `find_faces`) diventano aperture. `inward=true` (default) svuota verso l'interno e
+  l'ingombro non cambia (blocco 40×25×10 aperto sopra, pareti 2: 3952 mm³);
+  `inward=false` aggiunge le pareti all'esterno (44×29×12). FreeCAD chiama `Reversed`
+  il verso interno. `join`: `arc` o `intersection`. Spessore impossibile → annullato.
+- `draft(faces, angle_deg, neutral, reversed)`: sformo. Piano neutro: piano d'origine,
+  piano datum o `FaceN`. Angolo positivo: le facce si stringono allontanandosi dal piano
+  neutro; `reversed` le allarga.
+- `loft(sections, ruled, closed, subtractive)`: almeno due sketch dello stesso Body,
+  nell'ordine (il primo è il profilo).
+- `sweep(profile, path, path_edges, mode, transition, subtractive)`: PartDesign Pipe.
+  Il profilo va all'inizio del percorso e perpendicolare; senza `path_edges` si usano
+  tutti gli spigoli dello sketch del percorso. `frenet` per percorsi elicoidali.
+- `helix(profile, axis, pitch_mm, height_mm, turns, left_handed, subtractive)`: due tra
+  passo, altezza e giri. Un passo non maggiore dell'ingombro del profilo lungo l'asse
+  dà spire compenetrate che FreeCAD 1.1.3 dichiara comunque valide: il comando le
+  rifiuta prima di creare la feature. Non sostituisce le filettature di `hole`.
+- Spessori, angoli, passi e altezze si collegano ai parametri (`Value`, `Angle`,
+  `Pitch`, `Height`, `Turns`) e compaiono in `get_state`.
+- Le nervature (*Rib*) non esistono in Part Design di FreeCAD 1.1: si modellano con un
+  pad di un profilo chiuso.
 
 ## Piano e pannello (fase 3)
 
@@ -432,7 +459,7 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`285/285 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri,
+`305/305 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate,
 21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 16 assiemi).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server

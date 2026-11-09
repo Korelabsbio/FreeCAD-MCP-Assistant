@@ -696,6 +696,118 @@ def run_try_081():
     expect_error("prova di un parametro inesistente", lambda: o.try_parameters({"nessuno": 1}), "KeyError")
 
 
+def run_features_090():
+    print("\n--- Feature avanzate: svuotamento, sformo, loft, sweep, elica (0.9.0)")
+    import math
+
+    def block():
+        o.new_document("F9")
+        b = o.create_body("Blocco")["body"]
+        sk = o.create_sketch(b, "XY_Plane")["sketch"]
+        rect(sk, 0, 0, 40, 25)
+        o.pad(sk, 10, False, False, "Base")
+        return b
+
+    b = block()
+    top = [f["name"] for f in o.find_faces({"normal": "+z"}, b)["faces"]]
+    r = o.thickness(top, 2, True, "arc", "Guscio", None)
+    bb = App.ActiveDocument.getObject(b).Shape.BoundBox
+    check("svuotamento verso l'interno: pareti 2, ingombro invariato",
+          r["ok"] and near(volume(b), 3952) and near(bb.XLength, 40) and near(bb.ZLength, 10), (volume(b), bb))
+    feats = o.get_state()["bodies"][0]["features"]
+    check("svuotamento in get_state: spessore e facce aperte",
+          any(x["type"] == "PartDesign::Thickness" and x.get("params", {}).get("Value") == 2 for x in feats),
+          [x for x in feats if x["type"] == "PartDesign::Thickness"])
+    o.undo(1)
+    expect_error("svuotamento impossibile annullato", lambda: o.thickness(top, 20, True), "ModelError")
+    check("dopo l'annullamento il blocco e' intatto", near(volume(b), 10000), volume(b))
+    expect_error("svuotamento con faccia inesistente", lambda: o.thickness(["Face99"], 2), "ValueError")
+    r = o.thickness(top, 2, False, "intersection")
+    check("svuotamento verso l'esterno: ingombro +2 per lato",
+          near(App.ActiveDocument.getObject(b).Shape.BoundBox.XLength, 44) and near(volume(b), 5312), volume(b))
+
+    b = block()
+    faces = o.find_faces({}, b)["faces"]
+    sides = [x["name"] for x in faces if x["type"] == "plane" and abs(x["normal"][2]) < 1e-6]
+    bottom = [x["name"] for x in faces if x["type"] == "plane" and x["normal"][2] < -0.5][0]
+    r = o.draft(sides, 3, "XY_Plane", False, "Sformo", None)
+    check("sformo 3 gradi verso l'interno", r["ok"] and near(volume(b), 9663.01, 0.05), volume(b))
+    o.undo(1)
+    r = o.draft(sides, 3, bottom, True)
+    check("sformo con faccia neutra e verso esterno", r["ok"] and near(volume(b), 10344.31, 0.05), volume(b))
+    expect_error("sformo con angolo non valido", lambda: o.draft(sides, 95), "ValueError")
+
+    o.new_document("LO")
+    b = o.create_body("Raccordo")["body"]
+    s1 = o.create_sketch(b, "XY_Plane")["sketch"]
+    rect(s1, -20, -10, 40, 20)
+    s2 = o.create_sketch(b, "XY_Plane", 30)["sketch"]
+    o.add_geometry(s2, [{"type": "circle", "center": [0, 0], "r": 8}])
+    r = o.loft([s1, s2], False, False, False, "Transizione")
+    check("loft rettangolo-cerchio", r["ok"] and near(volume(b), 14139.08, 0.05)
+          and not App.ActiveDocument.getObject(s1).Visibility, volume(b))
+    expect_error("loft con un solo sketch", lambda: o.loft([s1]), "ValueError")
+    o.new_document("LS")
+    b = o.create_body("Blocco")["body"]
+    s0 = o.create_sketch(b, "XY_Plane")["sketch"]
+    rect(s0, -30, -20, 60, 40)
+    o.pad(s0, 30)
+    s1 = o.create_sketch(b, "XY_Plane")["sketch"]
+    rect(s1, -20, -10, 40, 20)
+    s2 = o.create_sketch(b, "XY_Plane", 30)["sketch"]
+    o.add_geometry(s2, [{"type": "circle", "center": [0, 0], "r": 8}])
+    r = o.loft([s1, s2], subtractive=True)
+    check("loft sottrattivo", r["ok"] and near(volume(b), 72000 - 14139.08, 0.05), volume(b))
+
+    o.new_document("SW")
+    b = o.create_body("Tubo")["body"]
+    sp = o.create_sketch(b, "XZ_Plane")["sketch"]
+    o.add_geometry(sp, [{"type": "line", "p1": [0, 0], "p2": [0, 40]},
+                        {"type": "arc", "center": [15, 40], "r": 15, "start_deg": 90, "end_deg": 180},
+                        {"type": "line", "p1": [15, 55], "p2": [50, 55]}])
+    pr = o.create_sketch(b, "XY_Plane")["sketch"]
+    o.add_geometry(pr, [{"type": "circle", "center": [0, 0], "r": 4}])
+    L = 40 + math.pi * 15 / 2 + 35
+    r = o.sweep(pr, sp, None, "standard", "transformed", False, "Tubo_piegato")
+    check("sweep lungo un percorso con curva", r["ok"] and near(volume(b), round(math.pi * 16 * L, 2), 0.05),
+          (volume(b), math.pi * 16 * L))
+    expect_error("sweep con modo non valido", lambda: o.sweep(pr, sp, None, "spirale"), "ValueError")
+
+    o.new_document("HX")
+    b = o.create_body("Molla")["body"]
+    hp = o.create_sketch(b, "XZ_Plane")["sketch"]
+    o.add_geometry(hp, [{"type": "circle", "center": [10, 0], "r": 1}])
+    r = o.helix(hp, "sketch_v", 5, 30, None, False, False, "Molla")
+    check("elica passo 5 altezza 30: 6 giri", r["ok"] and r["turns"] == 6
+          and near(volume(b), round(math.pi * 1 * 2 * math.pi * 10 * 6, 2), 0.1), (r.get("turns"), volume(b)))
+    o.undo(1)
+    expect_error("elica con spire compenetrate rifiutata", lambda: o.helix(hp, "Z", 1.5, 30), "ValueError")
+    expect_error("elica con tre grandezze", lambda: o.helix(hp, "Z", 5, 30, 6), "ValueError")
+    r = o.helix(hp, "Z", None, 30, 6, True)
+    check("elica altezza e giri, sinistrorsa, asse Z", r["ok"] and r["pitch_mm"] == 5
+          and App.ActiveDocument.getObject(r["feature"]["name"]).LeftHanded, r)
+
+    o.new_document("HS")
+    b = o.create_body("Vite")["body"]
+    c = o.create_sketch(b, "XY_Plane")["sketch"]
+    o.add_geometry(c, [{"type": "circle", "center": [0, 0], "r": 10}])
+    o.pad(c, 30)
+    v0 = volume(b)
+    hp = o.create_sketch(b, "XZ_Plane")["sketch"]
+    o.add_geometry(hp, [{"type": "circle", "center": [10, 15], "r": 1}])
+    r = o.helix(hp, "sketch_v", 5, None, 3, False, True, "Scanalatura")
+    check("elica sottrattiva: scanalatura sul cilindro", r["ok"] and volume(b) < v0 - 50, (v0, volume(b)))
+
+    # parametri sulle feature nuove
+    b = block()
+    top = [f["name"] for f in o.find_faces({"normal": "+z"}, b)["faces"]]
+    th = o.thickness(top, 2)["feature"]["name"]
+    o.set_parameter("parete", 2)
+    o.link_to_parameter(th, "Value", "parete")
+    o.set_parameter("parete", 3)
+    check("spessore del guscio collegato a un parametro", near(volume(b), 10000 - 34 * 19 * 7), volume(b))
+
+
 def ring(body, ro, ri, h, label):
     s = o.create_sketch(body, "XY_Plane")["sketch"]
     o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": ro},
@@ -1434,6 +1546,7 @@ try:
     run_plan()
     run_plan_080()
     run_try_081()
+    run_features_090()
     run_assembly()
     run_drawing()
     run_drawing_threads()

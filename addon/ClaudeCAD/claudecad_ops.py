@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.8.1"
+VERSION = "0.9.0"
 
 EXPORTED = [
     "version",
@@ -51,6 +51,7 @@ EXPORTED = [
     "delete_parameter",
     "promote_to_parameters",
     "try_parameters",
+    "thickness", "draft", "loft", "sweep", "helix",
     "revolve",
     "groove",
     "find_edges",
@@ -426,11 +427,13 @@ def _target_path(path, extensions, overwrite):
 # ---------------------------------------------------------------- descrizioni
 
 _QTY_PROPS = ("Radius", "Size", "Size2", "Angle", "Diameter", "Depth",
-              "HoleCutDiameter", "HoleCutDepth")
+              "HoleCutDiameter", "HoleCutDepth", "Value", "Pitch", "Height")
 _PLAIN_PROPS = ("DepthType", "ThreadType", "ThreadSize", "Threaded", "HoleCutType",
-                "ChamferType", "Mode", "Occurrences")
+                "ChamferType", "Mode", "Occurrences", "Turns", "LeftHanded", "Ruled",
+                "Join", "Transition")
 _PARAM_FEATURES = ("PartDesign::Fillet", "PartDesign::Chamfer", "PartDesign::LinearPattern",
-                   "PartDesign::PolarPattern", "PartDesign::Mirrored")
+                   "PartDesign::PolarPattern", "PartDesign::Mirrored", "PartDesign::Thickness",
+                   "PartDesign::Draft")
 
 def _feature_params(o):
     p = {}
@@ -2293,6 +2296,209 @@ def find_faces(where=None, body=None):
     faces = [_face_info(i, f) for i, f in enumerate(b.Shape.Faces)]
     found = [f for f in faces if _face_matches(f, where, tol)]
     return {"ok": True, "body": b.Name, "total_faces": len(faces), "count": len(found), "faces": found}
+
+
+# --- feature avanzate di Part Design (0.9.0)
+#
+# Comportamenti verificati su FreeCAD 1.1.3:
+# - Thickness: Reversed=True svuota verso l'interno (ingombro invariato); False aggiunge
+#   materiale all'esterno. Le facce indicate vengono rimosse (aperture).
+# - Draft: con la faccia di fondo (o XY_Plane) come piano neutro e angolo positivo le
+#   facce laterali si inclinano verso l'interno salendo; reversed le inclina all'esterno.
+# - Loft e Pipe: Profile = primo sketch, Sections = gli altri; Spine (sketch, []) usa tutti
+#   gli spigoli del percorso.
+# - Helix: un passo minore dell'ingombro del profilo lungo l'asse produce spire che si
+#   compenetrano e FreeCAD lo dichiara comunque valido: per questo e' controllato prima.
+
+def _faces_of_tip(body, faces, what):
+    tip = body.Tip
+    if tip is None or tip.Shape.isNull() or not tip.Shape.Solids:
+        raise ValueError(f"{body.Name} non ha ancora un solido")
+    n = len(tip.Shape.Faces)
+    bad = [x for x in faces if not (str(x).startswith("Face") and str(x)[4:].isdigit()
+                                    and 1 <= int(str(x)[4:]) <= n)]
+    if not faces or bad:
+        raise ValueError(f"facce non valide per {tip.Name} (Face1..Face{n}): {bad or 'nessuna'}. Usa find_faces")
+    return tip, [str(x) for x in faces]
+
+
+def thickness(faces, thickness_mm, inward=True, join="arc", label=None, body=None):
+    """Svuotamento (guscio): rimuove le facce indicate (aperture, es. la faccia superiore)
+    e lascia pareti di spessore thickness_mm. inward=True: verso l'interno, l'ingombro
+    resta lo stesso. join: 'arc' (spigoli esterni raccordati) o 'intersection' (vivi)."""
+    joins = {"arc": "Arc", "intersection": "Intersection"}
+    if str(join).lower() not in joins:
+        raise ValueError("join: 'arc' o 'intersection'")
+    if float(thickness_mm) <= 0:
+        raise ValueError("thickness_mm deve essere positivo")
+
+    def op(doc):
+        b = _default_body(body)
+        tip, names = _faces_of_tip(b, faces, "thickness")
+        f = b.newObject("PartDesign::Thickness", "Thickness")
+        if label:
+            f.Label = label
+        f.Base = (tip, names)
+        f.Value = float(thickness_mm)
+        f.Reversed = bool(inward)
+        f.Join = joins[str(join).lower()]
+        return _finish(doc, f)
+    return _transaction(f"svuotamento {thickness_mm} mm", op)
+
+
+def draft(faces, angle_deg, neutral="XY_Plane", reversed=False, label=None, body=None):
+    """Sformo: inclina le facce indicate di angle_deg rispetto al piano neutro, che resta
+    invariato. neutral: piano d'origine (XY_Plane, XZ_Plane, YZ_Plane), piano datum o
+    FaceN del solido. Con angolo positivo le facce si stringono allontanandosi dal piano
+    neutro (verso l'interno); reversed=True le allarga."""
+    if not 0 < abs(float(angle_deg)) < 89:
+        raise ValueError("angle_deg tra 0 e 89 gradi")
+
+    def op(doc):
+        b = _default_body(body)
+        tip, names = _faces_of_tip(b, faces, "draft")
+        if str(neutral).startswith("Face"):  # prima di newObject, che sposta il Tip
+            neutral_ref = (tip, _faces_of_tip(b, [neutral], "draft")[1])
+        else:
+            neutral_ref = _plane_ref(b, neutral)
+        f = b.newObject("PartDesign::Draft", "Draft")
+        if label:
+            f.Label = label
+        f.Base = (tip, names)
+        f.Angle = float(angle_deg)
+        f.NeutralPlane = neutral_ref
+        f.Reversed = bool(reversed)
+        return _finish(doc, f)
+    return _transaction(f"sformo {angle_deg} gradi", op)
+
+
+def loft(sections, ruled=False, closed=False, subtractive=False, label=None):
+    """Loft tra profili chiusi su piani diversi, nell'ordine dato (almeno 2 sketch dello
+    stesso Body, di solito su piani paralleli a quote diverse). ruled=True: superfici
+    rigate tra un profilo e il successivo. subtractive=True: asporta materiale."""
+    if not isinstance(sections, (list, tuple)) or len(sections) < 2:
+        raise ValueError("sections: almeno due sketch, nell'ordine del loft")
+    kind = "SubtractiveLoft" if subtractive else "AdditiveLoft"
+
+    def op(doc):
+        sks = [_obj(x) for x in sections]
+        bodies = {_body_of(x).Name for x in sks}
+        if len(bodies) != 1:
+            raise ValueError("gli sketch del loft devono essere nello stesso Body")
+        body = _body_of(sks[0])
+        f = body.newObject(f"PartDesign::{kind}", kind.replace("Subtractive", "Sub").replace("Additive", ""))
+        if label:
+            f.Label = label
+        f.Profile = sks[0]
+        f.Sections = [(x, [""]) for x in sks[1:]]
+        f.Ruled = bool(ruled)
+        f.Closed = bool(closed)
+        for x in sks:
+            x.Visibility = False
+        return _finish(doc, f)
+    return _transaction(f"loft {len(sections)} sezioni", op)
+
+
+_PIPE_MODES = {"standard": "Standard", "frenet": "Frenet", "fixed": "Fixed"}
+_PIPE_TRANSITIONS = {"transformed": "Transformed", "right": "Right corner", "round": "Round corner"}
+
+
+def sweep(profile, path, path_edges=None, mode="standard", transition="transformed",
+          subtractive=False, label=None):
+    """Sweep (PartDesign Pipe): fa scorrere il profilo chiuso lungo il percorso.
+    profile: sketch del profilo, posto all'inizio del percorso e perpendicolare a esso.
+    path: sketch (o spigoli di uno sketch con path_edges ["Edge1", ...]) con un percorso
+    continuo. mode: 'standard', 'frenet' (consigliato per percorsi elicoidali) o 'fixed'.
+    transition: raccordo tra tratti non tangenti: 'transformed', 'right', 'round'."""
+    if str(mode).lower() not in _PIPE_MODES:
+        raise ValueError("mode: standard, frenet o fixed")
+    if str(transition).lower() not in _PIPE_TRANSITIONS:
+        raise ValueError("transition: transformed, right o round")
+    kind = "SubtractivePipe" if subtractive else "AdditivePipe"
+
+    def op(doc):
+        prof, spine = _obj(profile), _obj(path)
+        body = _body_of(prof)
+        if _body_of(spine).Name != body.Name:
+            raise ValueError("profilo e percorso devono essere nello stesso Body")
+        f = body.newObject(f"PartDesign::{kind}", "SubPipe" if subtractive else "Pipe")
+        if label:
+            f.Label = label
+        f.Profile = prof
+        f.Spine = (spine, [str(e) for e in (path_edges or [])])
+        f.Mode = _PIPE_MODES[str(mode).lower()]
+        f.Transition = _PIPE_TRANSITIONS[str(transition).lower()]
+        prof.Visibility = False
+        spine.Visibility = False
+        return _finish(doc, f)
+    return _transaction(f"sweep {profile} lungo {path}", op)
+
+
+def _axis_dir(ref):
+    """Direzione (nel sistema del Body) di un riferimento d'asse di _axis_ref."""
+    obj, sub = ref
+    if sub and sub[0] in ("V_Axis", "H_Axis"):
+        local = App.Vector(0, 1, 0) if sub[0] == "V_Axis" else App.Vector(1, 0, 0)
+        return obj.Placement.Rotation.multVec(local)
+    return obj.Placement.Rotation.multVec(App.Vector(1, 0, 0))
+
+
+def helix(profile, axis="sketch_v", pitch_mm=None, height_mm=None, turns=None,
+          left_handed=False, subtractive=False, label=None):
+    """Elica: fa ruotare e salire il profilo chiuso attorno all'asse (molle, spirali,
+    scanalature elicoidali). axis: sketch_v, sketch_h (assi dello sketch del profilo) o
+    X, Y, Z. Indica due tra pitch_mm, height_mm e turns. Il passo deve superare
+    l'ingombro del profilo lungo l'asse, altrimenti le spire si compenetrano.
+    Per le filettature normalizzate usa hole con thread: qui il profilo e' libero."""
+    given = [x is not None for x in (pitch_mm, height_mm, turns)]
+    if sum(given) != 2:
+        raise ValueError("indica esattamente due tra pitch_mm, height_mm e turns")
+    if pitch_mm is not None and height_mm is not None:
+        mode, pitch = "pitch-height-angle", float(pitch_mm)
+    elif pitch_mm is not None:
+        mode, pitch = "pitch-turns-angle", float(pitch_mm)
+    else:
+        mode, pitch = "height-turns-angle", float(height_mm) / float(turns)
+    if pitch <= 0 or (turns is not None and float(turns) <= 0) or (height_mm is not None and float(height_mm) <= 0):
+        raise ValueError("passo, altezza e giri devono essere positivi")
+    kind = "SubtractiveHelix" if subtractive else "AdditiveHelix"
+
+    def op(doc):
+        s = _obj(profile)
+        body = _body_of(s)
+        ref = _axis_ref(body, s, axis)
+        d = _axis_dir(ref)
+        pts = [v.Point for v in s.Shape.Vertexes]
+        for e in s.Shape.Edges:
+            pts += e.discretize(24)
+        if not pts:
+            raise ValueError(f"{s.Name} non ha geometria")
+        proj = [p.dot(d) for p in pts]
+        extent = max(proj) - min(proj)
+        if pitch <= extent + 1e-6:
+            raise ValueError(f"passo {_r(pitch)} mm non maggiore dell'ingombro del profilo lungo l'asse "
+                             f"({_r(extent)} mm): le spire si compenetrerebbero. Aumenta il passo o riduci il profilo")
+        f = body.newObject(f"PartDesign::{kind}", "SubHelix" if subtractive else "Helix")
+        if label:
+            f.Label = label
+        f.Profile = s
+        f.ReferenceAxis = ref
+        f.Mode = mode
+        if pitch_mm is not None:
+            f.Pitch = float(pitch_mm)
+        if height_mm is not None:
+            f.Height = float(height_mm)
+        if turns is not None:
+            f.Turns = float(turns)
+        f.LeftHanded = bool(left_handed)
+        s.Visibility = False
+        res = _finish(doc, f)
+        res["profile_extent_along_axis_mm"] = _r(extent)
+        res["pitch_mm"] = _r(f.Pitch)
+        res["turns"] = _r(f.Turns)
+        res["height_mm"] = _r(f.Height)
+        return res
+    return _transaction(f"elica {profile}", op)
 
 
 # --- allineamento

@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.8.1"
+VERSION = "0.9.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -41,7 +41,8 @@ mcp = _Server(
         "sketch usa promote_to_parameters, e collega le lunghezze delle feature con "
         "link_to_parameter; per cambiare una misura collegata usa set_parameter, per "
         "una non collegata set_datum o edit_feature, non ricreare; "
-        "6) dopo ogni feature controlla l'esito e fai uno screenshot; "
+        "6) dopo ogni feature controlla l'esito e fai uno screenshot; per thickness e "
+        "draft scegli le facce con find_faces subito prima; "
         "7) requisiti di posizione (fori a una distanza dai bordi, elementi centrati, "
         "interassi legati agli ingombri) vanno scritti come espressioni sui parametri "
         "con link_to_parameter, con le unita' ('lunghezza/2 - 10 mm'), non come numeri; "
@@ -514,6 +515,65 @@ def chamfer(edges: list[str], size_mm: float, size2_mm: float | None = None,
     """Smusso sugli spigoli indicati (nomi da find_edges): a distanza uguale (solo
     size_mm), a due distanze (size2_mm) o a distanza e angolo (angle_deg)."""
     return _out(_call("chamfer", edges, size_mm, size2_mm, angle_deg, label, body))
+
+
+# ------------------------------------------------------------ feature avanzate (0.9.0)
+
+@mcp.tool()
+def thickness(faces: list[str], thickness_mm: float, inward: bool = True, join: str = "arc",
+              label: str | None = None, body: str | None = None) -> str:
+    """Svuotamento (guscio): rimuove le facce indicate (aperture, nomi da find_faces,
+    es. la faccia superiore con normal "+z") e lascia pareti di spessore thickness_mm.
+    inward=true (default): verso l'interno, l'ingombro non cambia; false: verso
+    l'esterno. join: "arc" (spigoli esterni raccordati) o "intersection" (vivi).
+    Se lo spessore e' incompatibile la feature fallisce e viene annullata."""
+    return _out(_call("thickness", faces, thickness_mm, inward, join, label, body))
+
+
+@mcp.tool()
+def draft(faces: list[str], angle_deg: float, neutral: str = "XY_Plane", reversed: bool = False,
+          label: str | None = None, body: str | None = None) -> str:
+    """Sformo: inclina le facce indicate (nomi da find_faces) di angle_deg rispetto al
+    piano neutro, che resta invariato. neutral: XY_Plane, XZ_Plane, YZ_Plane, un piano
+    datum o una faccia FaceN del solido (es. il fondo). Angolo positivo: le facce si
+    stringono allontanandosi dal piano neutro; reversed=true: si allargano."""
+    return _out(_call("draft", faces, angle_deg, neutral, reversed, label, body))
+
+
+@mcp.tool()
+def loft(sections: list[str], ruled: bool = False, closed: bool = False,
+         subtractive: bool = False, label: str | None = None) -> str:
+    """Loft tra profili chiusi (almeno 2 sketch dello stesso Body, nell'ordine), di
+    solito su piani paralleli a quote diverse (create_sketch con offset_mm o piani
+    datum). ruled=true: superfici rigate tra profili consecutivi. subtractive=true:
+    asporta materiale. Gli sketch vengono nascosti."""
+    return _out(_call("loft", sections, ruled, closed, subtractive, label))
+
+
+@mcp.tool()
+def sweep(profile: str, path: str, path_edges: list[str] | None = None, mode: str = "standard",
+          transition: str = "transformed", subtractive: bool = False,
+          label: str | None = None) -> str:
+    """Sweep (Pipe): fa scorrere il profilo chiuso lungo un percorso continuo.
+    profile: sketch del profilo, all'inizio del percorso e perpendicolare a esso.
+    path: sketch del percorso (tutti i suoi spigoli, o solo path_edges ["Edge1", ...]).
+    mode: "standard", "frenet" (percorsi elicoidali) o "fixed". transition (tratti non
+    tangenti): "transformed", "right" o "round". subtractive=true: asporta."""
+    return _out(_call("sweep", profile, path, path_edges, mode, transition, subtractive, label))
+
+
+@mcp.tool()
+def helix(profile: str, axis: str = "sketch_v", pitch_mm: float | None = None,
+          height_mm: float | None = None, turns: float | None = None,
+          left_handed: bool = False, subtractive: bool = False,
+          label: str | None = None) -> str:
+    """Elica (molle, spirali, scanalature elicoidali): il profilo chiuso ruota e sale
+    attorno all'asse. axis: sketch_v, sketch_h (assi dello sketch del profilo), X, Y, Z.
+    Indica esattamente due tra pitch_mm, height_mm e turns. Il passo deve superare
+    l'ingombro del profilo lungo l'asse (altrimenti rifiutata: spire compenetrate).
+    Per filettature normalizzate usa hole con thread."""
+    return _out(_call("helix", profile, axis, pitch_mm, height_mm, turns, left_handed,
+                      subtractive, label))
 
 
 # ------------------------------------------------------------ fori
