@@ -1491,17 +1491,33 @@ def run_assembly_070():
               e.details.get("dry_run", {}).get("violated")
               and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, e.details)
 
-    # protezione dai crash: senza il controllo preventivo, la prova in un processo
-    # separato deve accorgersi del crash del solutore e rifiutare il vincolo
+    # protezione dai crash: la prova in un processo separato deve accorgersi del crash
+    # del solutore e rifiutare il vincolo. Il crash e' simulato (uscita del processo nella
+    # fase di soluzione) perche' quello reale dipende dalla piattaforma: su Linux il caso
+    # Distance tra cerchi esterni fa crashare FreeCAD 1.1.3, su Windows no.
+    ro = o.find_edges({"type": "circle", "radius": 25, "z": 0}, ru)["edges"][0]["name"]
+    ca._TEST_SIMULATE_CRASH = True
+    try:
+        o.add_joint("Fixed", "Flangia_1", fe, "Ruota_2", re_, skip_dry_run=False)
+        check("crash simulato del solutore intercettato dalla prova preventiva", False, "nessun errore")
+    except o.ModelError as e:
+        check("crash simulato del solutore intercettato dalla prova preventiva (FreeCAD intatto)",
+              "crash" in str(e) and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, str(e))
+    finally:
+        ca._TEST_SIMULATE_CRASH = False
+    # caso reale, senza il rifiuto preventivo: crash intercettato oppure vincolo valido
     saved = ca._KNOWN_CRASH
     ca._KNOWN_CRASH = set()
     try:
-        ro = o.find_edges({"type": "circle", "radius": 25, "z": 0}, ru)["edges"][0]["name"]
-        o.add_joint("Distance", "Flangia_1", outer, "Ruota_1", ro, 0)
-        check("crash del solutore intercettato dalla prova preventiva", False, "nessun errore")
+        r = o.add_joint("Distance", "Flangia_1", outer, "Ruota_1", ro, 0)
+        ok_joint = r.get("check", {}).get("ok")
+        o.undo(1)
+        check("Distance tra cerchi esterni: nessun crash su questa piattaforma, vincolo verificato e annullato",
+              ok_joint and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, r)
     except o.ModelError as e:
-        check("crash del solutore intercettato dalla prova preventiva (FreeCAD intatto)",
-              "crash" in str(e) and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, str(e))
+        check("Distance tra cerchi esterni: crash del solutore intercettato (FreeCAD intatto)",
+              ("crash" in str(e) or e.details.get("dry_run", {}).get("violated"))
+              and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, str(e))
     finally:
         ca._KNOWN_CRASH = saved
 

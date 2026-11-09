@@ -261,6 +261,8 @@ try:
     j = ca._make_joint(doc, asm, spec["type"], doc.getObject(spec["part1"]), spec["ref1"],
                        doc.getObject(spec["part2"]), spec["ref2"], spec["value"])
     out["stage"] = "solve"
+    if spec.get("simulate_crash"):  # solo per i test: simula il crash del solutore
+        os._exit(3)
     out["code"] = asm.solve()
     doc.recompute()
     out["check"] = ca.check_joints(asm)
@@ -270,6 +272,9 @@ except Exception:
 with open(spec["out"], "w", encoding="utf-8") as fh:
     json.dump(out, fh)
 '''
+
+
+_TEST_SIMULATE_CRASH = False  # i test lo attivano per verificare il rilevamento dei crash
 
 
 def _freecadcmd():
@@ -293,7 +298,8 @@ def _dry_run(doc, asm, jtype, part1, ref1, part2, ref2, value):
     doc.saveCopy(copy)
     spec = {"addon_dir": DIR, "file": copy, "assembly": asm.Name, "type": jtype,
             "part1": part1.Name, "ref1": ref1, "part2": part2.Name, "ref2": ref2,
-            "value": value, "out": os.path.join(work, "esito.json")}
+            "value": value, "out": os.path.join(work, "esito.json"),
+            "simulate_crash": bool(_TEST_SIMULATE_CRASH)}
     with open(os.path.join(work, "spec.json"), "w", encoding="utf-8") as fh:
         json.dump(spec, fh)
     script = os.path.join(work, "prova.py")
