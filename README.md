@@ -313,7 +313,10 @@ Body → `ground_part` sul pezzo di riferimento → `add_joint` → `get_assembl
     rifiutato subito. Il crash è stato riprodotto su FreeCAD 1.1.3 per Linux; su
     Windows (stessa versione) il caso di prova non crasha. Il rifiuto resta come
     misura prudenziale; dalla 0.9.0 il test del rilevamento simula il crash, così è
-    lo stesso su ogni piattaforma.
+    lo stesso su ogni piattaforma. Su Windows lo stesso caso fa fallire il solutore
+    (codice -1) con un vincolo non verificabile: dalla 0.9.0 un vincolo viene
+    rifiutato quando il solutore non trova una soluzione e la verifica geometrica
+    non lo conferma.
 - `get_assembly`/`solve_assembly`: vincoli con la verifica, pezzi non collegati al
   pezzo fisso, interferenze tra tutte le coppie di pezzi.
 - `bill_of_materials`: posizione, quantità, volume per ogni Body.
@@ -462,8 +465,8 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`306/306 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate,
-21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 17 assiemi).
+`308/308 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate,
+21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server
 sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga

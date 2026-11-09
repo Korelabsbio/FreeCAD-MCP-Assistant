@@ -1505,6 +1505,26 @@ def run_assembly_070():
               "crash" in str(e) and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, str(e))
     finally:
         ca._TEST_SIMULATE_CRASH = False
+    # solutore senza soluzione (codice -1): vincolo rifiutato se non verificabile,
+    # accettato se la verifica geometrica lo conferma
+    saved_solve, saved_checks = ca._solve, ca.check_joints
+    ca._solve = lambda asm: -1
+    try:
+        ca.check_joints = lambda asm: [dict(c, ok=None, detail="simulato") for c in saved_checks(asm)]
+        try:
+            o.add_joint("Revolute", "Flangia_1", fe, "Ruota_2", re_, skip_dry_run=True)
+            check("solutore senza soluzione e vincolo non verificabile: rifiutato", False, "nessun errore")
+        except o.ModelError as e:
+            check("solutore senza soluzione e vincolo non verificabile: rifiutato, documento intatto",
+                  e.details.get("solver_code") == -1
+                  and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, e.details)
+        ca.check_joints = saved_checks
+        r = o.add_joint("Revolute", "Flangia_1", fe, "Ruota_2", re_, skip_dry_run=True)
+        check("solutore con codice -1 ma vincolo verificato: accettato",
+              r["solver_code"] == -1 and r["check"]["ok"] is True, r)
+        o.undo(1)
+    finally:
+        ca._solve, ca.check_joints = saved_solve, saved_checks
     # caso reale, senza il rifiuto preventivo: crash intercettato oppure vincolo valido
     saved = ca._KNOWN_CRASH
     ca._KNOWN_CRASH = set()
@@ -1515,8 +1535,8 @@ def run_assembly_070():
         check("Distance tra cerchi esterni: nessun crash su questa piattaforma, vincolo verificato e annullato",
               ok_joint and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, r)
     except o.ModelError as e:
-        check("Distance tra cerchi esterni: crash del solutore intercettato (FreeCAD intatto)",
-              ("crash" in str(e) or e.details.get("dry_run", {}).get("violated"))
+        check("Distance tra cerchi esterni: rifiutato (crash, conflitto o solutore senza soluzione), "
+              "FreeCAD intatto", e.details.get("rolled_back")
               and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, str(e))
     finally:
         ca._KNOWN_CRASH = saved

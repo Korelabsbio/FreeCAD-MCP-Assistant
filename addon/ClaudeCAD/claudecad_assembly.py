@@ -274,7 +274,12 @@ with open(spec["out"], "w", encoding="utf-8") as fh:
 '''
 
 
-_TEST_SIMULATE_CRASH = False  # i test lo attivano per verificare il rilevamento dei crash
+_TEST_SIMULATE_CRASH = False
+
+
+def _solve(asm):
+    """Punto unico di chiamata del solutore (i test lo sostituiscono per simulare esiti)."""
+    return asm.solve()  # i test lo attivano per verificare il rilevamento dei crash
 
 
 def _freecadcmd():
@@ -467,7 +472,7 @@ def add_joint(type, part1, ref1, part2, ref2, value=None, label=None, assembly=N
         if expr and type in VALUE_PROP:
             j.setExpression(VALUE_PROP[type], expr)
         doc.recompute()
-        code = asm.solve()
+        code = _solve(asm)
         rep = _report(asm, code)
         mine = [c for c in rep["joints"] if c["joint"] == j.Name]
         if rep["violated"]:
@@ -475,6 +480,14 @@ def add_joint(type, part1, ref1, part2, ref2, value=None, label=None, assembly=N
                 f"vincolo {type} annullato: dopo la soluzione restano vincoli violati "
                 f"({', '.join(c['label'] for c in rep['violated'])})",
                 {"rolled_back": True, "violated": rep["violated"]})
+        if code != 0 and not (mine and mine[0].get("ok") is True):
+            # osservato su Windows (FreeCAD 1.1.3): Distance tra cerchi esterni, il
+            # solutore fallisce (codice -1) e il vincolo non e' verificabile
+            raise o.ModelError(
+                f"vincolo {type} annullato: il solutore non ha trovato una soluzione "
+                f"(codice {code}) e il vincolo non si puo' verificare geometricamente. "
+                "Scegli altri riferimenti (facce piane, Revolute/Cylindrical sui fori)",
+                {"rolled_back": True, "solver_code": code, "check": mine[0] if mine else None})
         res = {"ok": True, "joint": j.Name, "label": j.Label, "type": type,
                "check": mine[0] if mine else None, "solver_code": code,
                "interferences": rep["interferences"],
