@@ -6,12 +6,12 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.9.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.9.1**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
 nella vista frontale). 0.8.0 (fasi del piano e registro delle operazioni) verificata con i test
 automatici e con una prova del pannello nella GUI, su FreeCAD 1.1.3 per Linux; 0.8.1 e 0.9.0 con i test
-automatici, con e senza GUI (0.9.0 anche con screenshot delle feature nuove).
+automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nuove).
 
 ## Contenuto
 
@@ -27,7 +27,7 @@ automatici, con e senza GUI (0.9.0 anche con screenshot delle feature nuove).
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (73)
+## Strumenti (75)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -38,6 +38,7 @@ automatici, con e senza GUI (0.9.0 anche con screenshot delle feature nuove).
 | Feature | `pad`, `pocket` (anche `through_all`), `edit_feature`, `revolve`, `groove`, `hole` |
 | Spigoli | `find_edges`, `fillet`, `chamfer` |
 | Feature avanzate | `thickness`, `draft`, `loft`, `sweep`, `helix` |
+| Testo | `add_text`, `edit_text` |
 | Pattern | `linear_pattern`, `polar_pattern`, `mirror` |
 | File | `save_document`, `export` (STEP, STL) |
 | Parametri | `set_parameter`, `get_parameters`, `link_to_parameter`, `unlink_parameter`, `delete_parameter`, `promote_to_parameters`, `try_parameters` |
@@ -104,6 +105,37 @@ Comportamenti misurati su FreeCAD 1.1.3 (test automatici):
   `Pitch`, `Height`, `Turns`) e compaiono in `get_state`.
 - Le nervature (*Rib*) non esistono in Part Design di FreeCAD 1.1: si modellano con un
   pad di un profilo chiuso.
+
+## Testo sul 3D (0.9.1)
+
+`add_text` crea uno **ShapeString** (workbench Draft) dentro il Body, agganciato a un
+piano d'origine o a un piano datum, e lo usa come profilo di un **Pad** (rilievo,
+`mode="emboss"`) o di un **Pocket** (incisione, `mode="engrave"`).
+
+- Posizione: `x`, `y` nel piano, allineamento `align` (left/center/right) e `valign`
+  (bottom/middle/top, sull'altezza reale delle lettere), `offset_mm` lungo la normale
+  (la quota della faccia), `angle_deg`. Il testo si legge guardando il piano dal lato
+  della normale; per una faccia rivolta dall'altra parte `mirror=true` (verificato:
+  fondo del pezzo con rilievo verso il basso; parete frontale con `XZ_Plane` senza
+  `mirror`).
+- Font: predefinito **osifont**, incluso in FreeCAD
+  (`data/Mod/TechDraw/Resources/fonts/osifont-lgpl3fe.ttf`); oppure un percorso o il
+  nome di un font installato (`arial` → `C:\Windows\Fonts\arial.ttf`). Servono
+  contorni chiusi: i font a tratto singolo da incisione non funzionano.
+- Controlli: il rilievo deve aggiungere materiale e l'incisione toglierlo, altrimenti
+  l'operazione è annullata con la causa (offset sbagliato o piano rivolto verso il
+  pezzo); se il testo esce dall'ingombro del pezzo c'è un `warning`. La risposta
+  riporta larghezza e altezza reali del testo.
+- `edit_text`: testo, altezza, profondità, posizione, rotazione, font. Altezza
+  (`ShapeString.Size`) e profondità (`Length`) si collegano ai parametri.
+- Le lettere sono B-spline e segmenti: `auto_dimension` non le quota come fori.
+- Solo superfici piane: il testo avvolto su un cilindro non è previsto.
+
+## Screenshot senza animazione (0.9.1)
+
+Con le animazioni di navigazione attive (default di FreeCAD) `screenshot` poteva
+salvare l'immagine a metà della rotazione: una vista «dall'alto» inclinata, osservata
+dopo una vista isometrica. Ora le animazioni sono sospese durante il cambio di vista.
 
 ## Piano e pannello (fase 3)
 
@@ -465,7 +497,7 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`308/308 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate,
+`328/328 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate, 20 testo,
 21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server

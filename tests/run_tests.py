@@ -808,6 +808,78 @@ def run_features_090():
     check("spessore del guscio collegato a un parametro", near(volume(b), 10000 - 34 * 19 * 7), volume(b))
 
 
+def run_text_091():
+    print("\n--- Testo sul 3D (0.9.1)")
+    o.new_document("TX")
+    d = App.ActiveDocument
+    b = o.create_body("Targa")["body"]
+    sk = o.create_sketch(b, "XY_Plane")["sketch"]
+    rect(sk, 0, 0, 80, 30)
+    o.pad(sk, 5, False, False, "Base")
+    v0 = volume(b)
+    r = o.add_text("ABC 123", "XY_Plane", 40, 15, 5, 8, 1, label="Scritta")
+    ss = d.getObject(r["text"]["shapestring"])
+    bb = ss.Shape.BoundBox
+    check("rilievo sulla faccia superiore: materiale aggiunto, feature valida",
+          r["ok"] and r["volume_change_mm3"] > 50 and near(volume(b), v0 + r["volume_change_mm3"], 0.01), r)
+    check("testo centrato sul punto indicato, sulla quota della faccia",
+          near((bb.XMin + bb.XMax) / 2, 40) and near((bb.YMin + bb.YMax) / 2, 15) and near(bb.ZMin, 5), bb)
+    check("dimensioni del testo riportate, ShapeString nascosto",
+          near(r["text"]["height_mm"], 8, 0.1) and r["text"]["width_mm"] > 20 and not ss.Visibility, r["text"])
+    v1 = volume(b)
+    r = o.add_text("ENG", "XY_Plane", 15, 8, 5, 4, 0.5, "engrave")
+    check("incisione sulla faccia superiore: materiale tolto", r["ok"] and r["volume_change_mm3"] < 0
+          and near(volume(b), v1 + r["volume_change_mm3"], 0.01), r)
+    n_ss = len([x for x in d.Objects if "String" in x.PropertiesList])
+    v2 = volume(b)
+    expect_error("testo sul piano rivolto verso il pezzo: rifiutato",
+                 lambda: o.add_text("X", "XY_Plane", 40, 15, 0, 8, 1), "ValueError")
+    check("dopo il rifiuto nessun oggetto rimasto e volume invariato",
+          len([x for x in d.Objects if "String" in x.PropertiesList]) == n_ss and near(volume(b), v2))
+    r = o.add_text("SOTTO", "XY_Plane", 40, 15, 0, 8, 1, mirror=True)
+    check("testo specchiato sotto il pezzo: rilievo verso il basso",
+          r["ok"] and r["volume_change_mm3"] > 0 and near(d.getObject(r["feature"]["name"]).Shape.BoundBox.ZMin, -1), r)
+    r = o.add_text("FRONTE", "XZ_Plane", 40, 2.5, 0, 3, 0.5)
+    check("testo sulla parete frontale (XZ_Plane)", r["ok"] and r["volume_change_mm3"] > 0
+          and near(d.getObject(b).Shape.BoundBox.YMin, -0.5), r)
+    r = o.add_text("TROPPO GRANDE", "XY_Plane", 40, 15, 5, 20, 1)
+    check("testo che esce dal pezzo: avviso", "warning" in r, r)
+    o.undo(1)
+    check("undo toglie testo e ShapeString", len([x for x in d.Objects if "String" in x.PropertiesList]) == n_ss + 2)
+    expect_error("testo vuoto", lambda: o.add_text("  "), "ValueError")
+    expect_error("font inesistente", lambda: o.add_text("F", font="nonesiste"), "FileNotFoundError")
+    expect_error("testo su una faccia invece che su un piano", lambda: o.add_text("F", "Pad"), "ValueError")
+    r = o.add_text("F", "XY_Plane", 72, 25, 5, 3, 0.3, font="osifont-lgpl3fe")
+    check("font indicato per nome", r["ok"] and r["text"]["font"] == "osifont-lgpl3fe.ttf", r["text"])
+    # modifica
+    first = [x for x in d.Objects if x.Label == "Scritta"][0].Name
+    r = o.edit_text(first, "XYZ", 6)
+    check("edit_text: testo e altezza cambiati", r["ok"] and r["text"]["string"] == "XYZ"
+          and near(r["text"]["height_mm"], 6, 0.1), r["text"])
+    r = o.edit_text(first, None, None, None, 20, None)
+    sb = d.getObject(r["text"]["shapestring"]).Shape.BoundBox
+    check("edit_text: posizione cambiata, quota invariata", near((sb.XMin + sb.XMax) / 2, 20) and near(sb.ZMin, 5), sb)
+    o.set_parameter("h_testo", 6)
+    o.link_to_parameter(r["text"]["shapestring"], "Size", "h_testo")
+    expect_error("edit_text su altezza collegata", lambda: o.edit_text(first, None, 7), "PermissionError")
+    o.set_parameter("h_testo", 4)
+    check("altezza del testo dal parametro", near(_text_h(d, first), 4, 0.1), _text_h(d, first))
+    st = [x for x in o.get_state()["bodies"][0]["features"] if x.get("text")]
+    check("get_state: testi con stringa, altezza e font", any(x["text"]["string"] == "XYZ" for x in st), st)
+    # tavola: le lettere non diventano fori
+    r = o.create_drawing(b, None, ["Front", "Top"])
+    top = {v["kind"]: v for v in r["views"]}["Top"]["name"]
+    ad = o.auto_dimension(top)["dimensions"]
+    kinds = sorted(q["kind"] for q in ad)
+    check("tavola: solo gli ingombri, nessun diametro o raggio sulle lettere",
+          kinds == ["extent X", "extent Y"], [(q["kind"], q["value"]) for q in ad])
+
+
+def _text_h(d, feature):
+    f = d.getObject(feature)
+    return o._text_extent(f.Profile[0] if isinstance(f.Profile, tuple) else f.Profile)["height_mm"]
+
+
 def ring(body, ro, ri, h, label):
     s = o.create_sketch(body, "XY_Plane")["sketch"]
     o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": ro},
@@ -1583,6 +1655,7 @@ try:
     run_plan_080()
     run_try_081()
     run_features_090()
+    run_text_091()
     run_assembly()
     run_drawing()
     run_drawing_threads()

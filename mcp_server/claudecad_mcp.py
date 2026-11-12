@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -42,7 +42,9 @@ mcp = _Server(
         "link_to_parameter; per cambiare una misura collegata usa set_parameter, per "
         "una non collegata set_datum o edit_feature, non ricreare; "
         "6) dopo ogni feature controlla l'esito e fai uno screenshot; per thickness e "
-        "draft scegli le facce con find_faces subito prima; "
+        "draft scegli le facce con find_faces subito prima; per add_text indica nel "
+        "piano testo, altezza, posizione, rilievo o incisione e faccia, e controlla che "
+        "le dimensioni restituite entrino nella faccia; "
         "7) requisiti di posizione (fori a una distanza dai bordi, elementi centrati, "
         "interassi legati agli ingombri) vanno scritti come espressioni sui parametri "
         "con link_to_parameter, con le unita' ('lunghezza/2 - 10 mm'), non come numeri; "
@@ -574,6 +576,42 @@ def helix(profile: str, axis: str = "sketch_v", pitch_mm: float | None = None,
     Per filettature normalizzate usa hole con thread."""
     return _out(_call("helix", profile, axis, pitch_mm, height_mm, turns, left_handed,
                       subtractive, label))
+
+
+# ------------------------------------------------------------ testo sul 3D (0.9.1)
+
+@mcp.tool()
+def add_text(text: str, plane: str = "XY_Plane", x: float = 0.0, y: float = 0.0,
+             offset_mm: float = 0.0, size_mm: float = 5.0, depth_mm: float = 1.0,
+             mode: str = "emboss", align: str = "center", valign: str = "middle",
+             angle_deg: float = 0.0, mirror: bool = False, tracking_mm: float = 0.0,
+             font: str | None = None, label: str | None = None, body: str | None = None) -> str:
+    """Testo in rilievo (mode "emboss", Pad) o inciso ("engrave", Pocket) su una faccia
+    piana, tramite ShapeString. plane: XY_Plane, XZ_Plane, YZ_Plane o un piano datum
+    (non una faccia). x, y: punto del testo nel piano, allineato con align (left,
+    center, right) e valign (bottom, middle, top); offset_mm: quota della faccia lungo
+    la normale del piano (es. 5 per la faccia superiore di una piastra spessa 5).
+    size_mm: altezza dei caratteri; depth_mm: altezza del rilievo o profondita'.
+    Il testo si legge guardando il piano dal lato della sua normale; per una faccia
+    rivolta dall'altra parte (es. il fondo del pezzo) usa mirror=true. font: None =
+    osifont incluso in FreeCAD, oppure percorso o nome di un font installato (arial).
+    Rifiutato se non aggiunge o non toglie materiale; warning se esce dal pezzo.
+    Restituisce larghezza e altezza reali del testo. Solo superfici piane."""
+    return _out(_call("add_text", text, plane, x, y, offset_mm, size_mm, depth_mm, mode,
+                      align, valign, angle_deg, mirror, tracking_mm, font, label, body))
+
+
+@mcp.tool()
+def edit_text(feature: str, text: str | None = None, size_mm: float | None = None,
+              depth_mm: float | None = None, x: float | None = None, y: float | None = None,
+              offset_mm: float | None = None, angle_deg: float | None = None,
+              font: str | None = None) -> str:
+    """Modifica un testo creato con add_text (feature = il suo Pad/Pocket o il suo
+    ShapeString): testo, altezza, profondita', posizione, rotazione, font. Altezza
+    (ShapeString.Size) e profondita' (Length) collegate ai parametri si cambiano con
+    set_parameter."""
+    return _out(_call("edit_text", feature, text, size_mm, depth_mm, x, y, offset_mm,
+                      angle_deg, font))
 
 
 # ------------------------------------------------------------ fori

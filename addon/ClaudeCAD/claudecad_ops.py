@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 
 EXPORTED = [
     "version",
@@ -51,7 +51,7 @@ EXPORTED = [
     "delete_parameter",
     "promote_to_parameters",
     "try_parameters",
-    "thickness", "draft", "loft", "sweep", "helix",
+    "thickness", "draft", "loft", "sweep", "helix", "add_text", "edit_text",
     "revolve",
     "groove",
     "find_edges",
@@ -489,6 +489,11 @@ def _obj_info(o):
         info["support"] = [x[0].Name for x in sup] if sup else []
         info["offset_mm"] = _r(o.AttachmentOffset.Base.z)
         info["rotation_ypr_deg"] = [_r(a) for a in o.AttachmentOffset.Rotation.toEuler()]
+    if "String" in o.PropertiesList and "FontFile" in o.PropertiesList:
+        info["text"] = {"string": o.String, "size_mm": _r(o.Size.Value),
+                        "font": os.path.basename(o.FontFile)}
+        sup = o.AttachmentSupport
+        info["support"] = [x[0].Name for x in sup] if sup else []
     shape = getattr(o, "Shape", None)
     if shape is not None and not shape.isNull() and shape.Solids:
         info["volume_mm3"] = round(shape.Volume, 3)
@@ -913,14 +918,24 @@ def screenshot(view="isometric", target=None, width=800, height=600):
     if gdoc is None:
         raise RuntimeError("nessun documento aperto nella GUI")
     v = gdoc.ActiveView
-    if view == "sketch":
-        if not target:
-            raise ValueError("view='sketch' richiede target = nome dello sketch")
-        v.setCameraOrientation(_obj(target).getGlobalPlacement().Rotation)
-    else:
-        {"isometric": v.viewIsometric, "front": v.viewFront,
-         "top": v.viewTop, "right": v.viewRight}[view]()
-    v.fitAll()
+    # senza animazione: con le animazioni di navigazione attive l'immagine poteva
+    # essere salvata a meta' della rotazione (vista dall'alto inclinata)
+    anim = v.isAnimationEnabled() if hasattr(v, "isAnimationEnabled") else None
+    if anim:
+        v.stopAnimating()
+        v.setAnimationEnabled(False)
+    try:
+        if view == "sketch":
+            if not target:
+                raise ValueError("view='sketch' richiede target = nome dello sketch")
+            v.setCameraOrientation(_obj(target).getGlobalPlacement().Rotation)
+        else:
+            {"isometric": v.viewIsometric, "front": v.viewFront,
+             "top": v.viewTop, "right": v.viewRight}[view]()
+        v.fitAll()
+    finally:
+        if anim:
+            v.setAnimationEnabled(True)
     fd, path = tempfile.mkstemp(suffix=".png", prefix="claudecad_")
     os.close(fd)
     try:
@@ -2499,6 +2514,210 @@ def helix(profile, axis="sketch_v", pitch_mm=None, height_mm=None, turns=None,
         res["height_mm"] = _r(f.Height)
         return res
     return _transaction(f"elica {profile}", op)
+
+
+# --- testo sul 3D (0.9.1)
+#
+# ShapeString (workbench Draft) dentro il Body, agganciato a un piano d'origine o a un
+# piano datum, usato come profilo di un Pad (rilievo) o di un Pocket (incisione).
+# Verificato su FreeCAD 1.1.3: le feature sono valide; le lettere sono B-spline e
+# segmenti, non cerchi (le quote automatiche delle tavole non le scambiano per fori).
+# Il testo si legge guardando il piano contro la sua normale; il Pad cresce lungo la
+# normale, il Pocket asporta nel verso opposto.
+
+_HALIGN = {"left": "Left", "center": "Center", "right": "Right"}
+_VALIGN = {"bottom": "Bottom", "middle": "Middle", "top": "Top"}
+
+
+def default_font():
+    return os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Resources", "fonts",
+                        "osifont-lgpl3fe.ttf")
+
+
+def _font_path(font):
+    """None -> osifont incluso in FreeCAD; percorso di un file; oppure nome di un font
+    installato (es. 'arial'), cercato nelle cartelle dei font del sistema."""
+    if not font:
+        p = default_font()
+        if not os.path.isfile(p):
+            raise FileNotFoundError(f"font predefinito non trovato: {p}")
+        return p
+    if os.path.isfile(font):
+        return os.path.abspath(font)
+    name = os.path.basename(str(font)).lower()
+    dirs = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
+            os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Resources", "fonts"),
+            "/usr/share/fonts", os.path.expanduser("~/.fonts"), "/Library/Fonts"]
+    wanted = {name} if os.path.splitext(name)[1] else {name + ".ttf", name + ".otf"}
+    for d in dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        for root, _, files in os.walk(d):
+            for fn in files:
+                if fn.lower() in wanted:
+                    return os.path.join(root, fn)
+    raise FileNotFoundError(f"font '{font}' non trovato: indica il percorso del file .ttf/.otf")
+
+
+def _text_plane(body, plane):
+    ref = _plane_ref(body, plane)
+    obj = ref[0]
+    if obj.TypeId not in ("App::Plane", "PartDesign::Plane"):
+        raise ValueError(f"{plane}: il testo va su un piano d'origine (XY_Plane, XZ_Plane, YZ_Plane) "
+                         "o su un piano datum, non su una faccia")
+    return [(obj, "")]
+
+
+def _text_offset(x, y, offset_mm, angle_deg, mirror):
+    rot = App.Rotation(App.Vector(0, 0, 1), float(angle_deg))
+    if mirror:
+        rot = App.Rotation(App.Vector(0, 1, 0), 180).multiply(rot)
+    return App.Placement(App.Vector(float(x), float(y), float(offset_mm)), rot)
+
+
+def _text_extent(ss):
+    """Larghezza e altezza del testo nel suo piano."""
+    sh = ss.Shape.copy()
+    sh.transformShape(ss.Placement.inverse().toMatrix())
+    bb = sh.BoundBox
+    return {"width_mm": _r(bb.XLength), "height_mm": _r(bb.YLength)}
+
+
+def _check_text(doc, body, f, ss, mode, v_before, bb_before):
+    """Dopo il ricalcolo: il testo deve aggiungere o togliere materiale; avviso se esce
+    dall'ingombro del pezzo nel suo piano."""
+    if not f.isValid():
+        return None, None
+    dv = body.Shape.Volume - v_before
+    if (mode == "emboss" and dv <= 1e-6) or (mode == "engrave" and dv >= -1e-6):
+        raise ValueError(
+            ("il rilievo non aggiunge materiale" if mode == "emboss" else "l'incisione non toglie materiale")
+            + ": il testo non poggia sul pezzo nel verso della normale del piano. Controlla offset_mm "
+            "(quota della faccia) e, se il piano guarda verso l'interno del pezzo, usa mirror=true")
+    tb = ss.Shape.BoundBox
+    warn = None
+    if bb_before is not None:
+        big = bb_before
+        tol = 1e-3
+        outside = (tb.XMin < big.XMin - tol or tb.XMax > big.XMax + tol or tb.YMin < big.YMin - tol
+                   or tb.YMax > big.YMax + tol or tb.ZMin < big.ZMin - tol or tb.ZMax > big.ZMax + tol)
+        if outside:
+            warn = "il testo esce dall'ingombro del pezzo: riduci size_mm o sposta il testo"
+    return dv, warn
+
+
+def add_text(text, plane="XY_Plane", x=0.0, y=0.0, offset_mm=0.0, size_mm=5.0, depth_mm=1.0,
+             mode="emboss", align="center", valign="middle", angle_deg=0.0, mirror=False,
+             tracking_mm=0.0, font=None, label=None, body=None):
+    """Testo in rilievo (mode='emboss', Pad) o inciso (mode='engrave', Pocket) su un piano
+    d'origine o su un piano datum. x, y: punto di riferimento nel piano (allineato con
+    align/valign); offset_mm: quota lungo la normale del piano (es. lo spessore della
+    piastra per la faccia superiore); size_mm: altezza dei caratteri; depth_mm: altezza
+    del rilievo o profondita' dell'incisione; angle_deg: rotazione nel piano; mirror=True
+    per leggere il testo dal lato opposto del piano (es. sotto un pezzo)."""
+    if not str(text).strip():
+        raise ValueError("testo vuoto")
+    mode = str(mode).lower()
+    if mode not in ("emboss", "engrave"):
+        raise ValueError("mode: 'emboss' (rilievo) o 'engrave' (incisione)")
+    if str(align).lower() not in _HALIGN or str(valign).lower() not in _VALIGN:
+        raise ValueError("align: left, center, right; valign: bottom, middle, top")
+    if float(size_mm) <= 0 or float(depth_mm) <= 0:
+        raise ValueError("size_mm e depth_mm devono essere positivi")
+    font_file = _font_path(font)
+
+    def op(doc):
+        import Draft
+        b = _default_body(body)
+        support = _text_plane(b, plane)
+        has_solid = b.Shape is not None and not b.Shape.isNull() and bool(b.Shape.Solids)
+        if not has_solid:
+            raise ValueError(f"{b.Name} non ha ancora un solido su cui mettere il testo")
+        v_before = b.Shape.Volume
+        bb_before = b.Shape.BoundBox
+        ss = Draft.make_shapestring(str(text), font_file, float(size_mm), float(tracking_mm))
+        b.addObject(ss)
+        ss.Label = f"Testo_{label}" if label else "Testo"
+        ss.Justification = f"{_VALIGN[str(valign).lower()]}-{_HALIGN[str(align).lower()]}"
+        ss.JustificationReference = "Shape Height"
+        ss.AttachmentSupport = support
+        ss.MapMode = "FlatFace"
+        ss.AttachmentOffset = _text_offset(x, y, offset_mm, angle_deg, mirror)
+        kind = "PartDesign::Pad" if mode == "emboss" else "PartDesign::Pocket"
+        f = b.newObject(kind, "Rilievo" if mode == "emboss" else "Incisione")
+        if label:
+            f.Label = label
+        f.Profile = ss
+        f.Length = float(depth_mm)
+        f.Refine = False
+        ss.Visibility = False
+        doc.recompute()
+        dv, warn = _check_text(doc, b, f, ss, mode, v_before, bb_before)
+        res = _finish(doc, f)
+        res["text"] = dict(_text_extent(ss), shapestring=ss.Name, string=ss.String,
+                           font=os.path.basename(font_file))
+        if dv is not None:
+            res["volume_change_mm3"] = _r(dv)
+        if warn:
+            res["warning"] = warn
+        return res
+    return _transaction(f"testo '{text}' ({'rilievo' if mode == 'emboss' else 'incisione'})", op)
+
+
+def edit_text(feature, text=None, size_mm=None, depth_mm=None, x=None, y=None, offset_mm=None,
+              angle_deg=None, font=None):
+    """Modifica un testo creato con add_text: feature = Pad/Pocket del testo o il suo
+    ShapeString. Le quote collegate ai parametri si cambiano con set_parameter."""
+    def op(doc):
+        o = _obj(feature)
+        if o.TypeId in ("PartDesign::Pad", "PartDesign::Pocket"):
+            f = o
+            ss = o.Profile[0] if isinstance(o.Profile, tuple) else o.Profile
+        else:
+            ss = o
+            f = next((x_ for x_ in ss.InList if x_.TypeId in ("PartDesign::Pad", "PartDesign::Pocket")), None)
+        if ss is None or "String" not in ss.PropertiesList or f is None:
+            raise ValueError(f"{feature} non e' un testo creato con add_text")
+        b = _body_of(f)
+        locked = set(_expressions(ss)) | {"Length" for k in _expressions(f) if k == "Length"}
+        for name, val, prop in (("size_mm", size_mm, "Size"), ("depth_mm", depth_mm, "Length")):
+            if val is not None and prop in locked:
+                raise PermissionError(f"{name} e' collegato a un parametro: usa set_parameter")
+        mode = "emboss" if f.TypeId == "PartDesign::Pad" else "engrave"
+        # stato prima del testo: volume del solido su cui poggia
+        base = f.BaseFeature
+        v_before = base.Shape.Volume if base is not None else 0.0
+        bb_before = base.Shape.BoundBox if base is not None else None
+        if text is not None:
+            if not str(text).strip():
+                raise ValueError("testo vuoto")
+            ss.String = str(text)
+        if size_mm is not None:
+            ss.Size = float(size_mm)
+        if font is not None:
+            ss.FontFile = _font_path(font)
+        if depth_mm is not None:
+            f.Length = float(depth_mm)
+        if any(v is not None for v in (x, y, offset_mm, angle_deg)):
+            pl = ss.AttachmentOffset
+            mirror = abs(pl.Rotation.multVec(App.Vector(0, 0, 1)).z + 1) < 1e-6
+            ang = pl.Rotation.toEuler()[0]
+            if mirror:
+                ang = -ang
+            ss.AttachmentOffset = _text_offset(
+                pl.Base.x if x is None else x, pl.Base.y if y is None else y,
+                pl.Base.z if offset_mm is None else offset_mm,
+                ang if angle_deg is None else angle_deg, mirror)
+        doc.recompute()
+        dv, warn = _check_text(doc, b, f, ss, mode, v_before, bb_before)
+        res = _finish(doc, f)
+        res["text"] = dict(_text_extent(ss), shapestring=ss.Name, string=ss.String,
+                           font=os.path.basename(ss.FontFile))
+        if warn:
+            res["warning"] = warn
+        return res
+    return _transaction(f"modifica testo {feature}", op)
 
 
 # --- allineamento

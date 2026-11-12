@@ -33,6 +33,9 @@ Modelli FreeCAD tramite gli strumenti claudecad.
 - Svuotamenti e sformi: scegli le facce con find_faces subito prima
   (i nomi FaceN cambiano dopo ogni feature) e dichiara nel piano quali
   facce restano aperte o si inclinano e verso quale lato.
+- Testi (add_text): nel piano indica testo, altezza, rilievo o incisione,
+  faccia (piano e quota) e posizione; dopo, controlla che larghezza e
+  altezza restituite entrino nella faccia e fai uno screenshot.
 - I requisiti di posizione (fori a una distanza dai bordi, elementi
   centrati, interassi legati agli ingombri) si scrivono come espressioni
   sui parametri con link_to_parameter, con le unità ("lunghezza/2 - 10 mm"),
