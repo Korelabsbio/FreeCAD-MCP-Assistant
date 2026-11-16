@@ -627,7 +627,9 @@ def _set_fields(template, values):
 # ---------------------------------------------------------------- strumenti
 
 def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto",
-                   projection="First angle", hidden_lines=True, isometric=False, label=None):
+                   projection="First angle", hidden_lines=True, isometric=False, label=None,
+                   _sources=None, _title=None):
+    """_sources/_title: uso interno (tavola d'assieme: i pezzi dell'assieme)."""
     import TechDraw  # noqa: F401  (registra i tipi TechDraw)
     template = template or DEFAULT_TEMPLATE
     projection = projection or "First angle"
@@ -641,19 +643,23 @@ def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto
         raise ValueError(f"projection: usa {' o '.join(PROJECTIONS)}")
     tpath = _template_path(template)
     fixed = _parse_scale(scale)
-    src = o._default_body(body)
-    if src.Shape.isNull() or not src.Shape.Solids:
-        raise ValueError(f"{src.Name} non ha un solido")
+    if _sources:
+        sources, title, src_name = list(_sources), _title, body
+    else:
+        src = o._default_body(body)
+        if src.Shape.isNull() or not src.Shape.Solids:
+            raise ValueError(f"{src.Name} non ha un solido")
+        sources, title, src_name = [src], src.Label, src.Name
 
     def op(doc):
         page = doc.addObject("TechDraw::DrawPage", "Page")
-        page.Label = label or f"Tavola {src.Label}"
+        page.Label = label or f"Tavola {title}"
         tpl = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
         tpl.Template = tpath
         page.Template = tpl
         group = doc.addObject("TechDraw::DrawProjGroup", "ProjGroup")
         page.addView(group)
-        group.Source = [src]
+        group.Source = sources
         group.ProjectionType = projection
         group.AutoDistribute = False
         cells = {}
@@ -666,14 +672,14 @@ def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto
                 front = item.Name
         if isometric:
             iso = doc.addObject("TechDraw::DrawViewPart", "Isometric")
-            iso.Source = [src]
+            iso.Source = sources
             iso.Direction = App.Vector(1, -1, 1)
             iso.XDirection = App.Vector(1, 1, 0)
             iso.HardHidden = False
             iso.ScaleType = "Custom"
             page.addView(iso)
             iso.Label = "Isometrica"
-        spec = {"group": group.Name, "front": front, "body": src.Name, "cells": cells,
+        spec = {"group": group.Name, "front": front, "body": src_name, "cells": cells,
                 "projection": projection, "dims": {}, "scale_fixed": fixed}
         if isometric:
             cells[iso.Name] = _best_cell(doc, page, spec, iso.Name, ISO_CELLS)
@@ -686,7 +692,7 @@ def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto
                 texts[k] = ""
         tpl.EditableTexts = texts
         _set_fields(tpl, {k: v for k, v in {
-            "title": src.Label, "author": _author(),
+            "title": title, "author": _author(),
             "date": datetime.date.today().strftime("%d/%m/%Y"), "scale": _scale_text(s),
             "language": "IT", "sheet": "1 / 1"}.items() if _field_key(texts, k)})
         doc.recompute()
@@ -1401,6 +1407,198 @@ def page_screenshot(page, width=1400):
     return {"ok": True, "png_base64": data}
 
 
+# ---------------------------------------------------------------- tavola d'assieme (0.10.0)
+#
+# Verificato su FreeCAD 1.1.3: una vista TechDraw accetta come sorgente i pezzi
+# (App::Link) di un assieme; i pallini (DrawViewBalloon) hanno origine e posizione in
+# mm del modello rispetto al centro della vista, y verso l'alto; la tabella
+# (DrawViewSpreadsheet) e' disegnata in unita' di 25,4/96 mm (larghezza colonne,
+# altezza righe e TextSize del foglio) ed e' posizionata per il suo centro.
+
+SHEET_UNIT = 25.4 / 96.0   # mm per unita' del foglio nella vista TechDraw
+BOM_ROW = 6.5              # mm
+BOM_ROW_MIN = 4.5
+BOM_HEAD = ("Pos.", "Descrizione", "Q.tà", "Materiale")
+BALLOON_OUT = 13.0         # mm di pagina tra il bordo della vista e il pallino
+BALLOON_SEP = 13.0         # mm di pagina minimi tra due pallini
+
+
+def _visible_point(v, part, others):
+    """Punto del pezzo visibile nella vista (non coperto da altri pezzi ne' dal pezzo
+    stesso): preferisce l'interno delle facce rivolte verso l'osservatore."""
+    import Part
+    d = App.Vector(v.Direction).normalize()
+    shape = part.Shape
+    size = max(shape.BoundBox.DiagonalLength, 1.0)
+    reach = size + sum(x.Shape.BoundBox.DiagonalLength for x in others) + 10.0
+    cands = []
+    for f in shape.Faces:
+        try:
+            u0, u1, v0, v1 = f.ParameterRange
+            pts = [f.valueAt(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b)
+                   for a in (0.5, 0.25, 0.75, 0.1, 0.9) for b in (0.5, 0.25, 0.75, 0.1, 0.9)]
+            for p in pts:
+                if not f.isInside(p, 1e-6, True):
+                    continue
+                uu, vv = f.Surface.parameter(p)
+                n = f.normalAt(uu, vv)
+                if n.dot(d) > 0.25:
+                    cands.append((f.Area * n.dot(d), p))
+                    break
+        except Exception:
+            continue
+    cands.sort(key=lambda t: -t[0])
+    points = [p for _, p in cands]
+    for e in shape.Edges:
+        try:
+            points.append(e.valueAt((e.FirstParameter + e.LastParameter) / 2.0))
+        except Exception:
+            pass
+    solids = [shape] + [x.Shape for x in others if not x.Shape.isNull()]
+    for p in points:
+        ray = Part.makeLine(p + d * 0.02, p + d * reach)
+        try:
+            if all(sh.distToShape(ray)[0] > 1e-4 for sh in solids):
+                return p
+        except Exception:
+            continue
+    return points[0] if points else shape.CenterOfMass
+
+
+def _bom_place(page, n_rows):
+    """Posizione e misure della distinta: nella fascia a sinistra del cartiglio se c'e'
+    posto, altrimenti nell'angolo in basso a sinistra dell'area di disegno."""
+    w, h, (fx, fy, fw, fh), title = _template_frames(_page_template_path(page))
+    bottom = h - (fy + fh)
+    warn = None
+    if title and title[0] - fx >= 80.0:
+        avail_w = min(title[0] - fx, 125.0)
+        avail_h = (fy + fh) - title[1]
+        row = min(BOM_ROW, max(BOM_ROW_MIN, avail_h / n_rows))
+        if row * n_rows > avail_h + 1e-6:
+            warn = (f"la distinta ha {n_rows - 1} voci e sale sopra la fascia del cartiglio: "
+                    "controlla con lo screenshot o usa un formato piu' grande")
+    else:
+        avail_w, row = min(fw, 125.0), BOM_ROW
+        warn = ("su questo formato non c'e' posto accanto al cartiglio: la distinta e' nell'angolo "
+                "in basso a sinistra dell'area di disegno, controlla con lo screenshot")
+    return fx, bottom, avail_w, row, warn
+
+
+def create_assembly_drawing(assembly=None, template="A3_Landscape_ISO5457_minimal", views=None,
+                            scale="auto", projection="First angle", isometric=True,
+                            balloons=True, bom=True, materials=None, label=None):
+    """Tavola d'assieme: viste dell'assieme (default Front e Top piu' isometrica), pallini
+    con i numeri di posizione e distinta base sulla pagina (posizione, descrizione,
+    quantita', materiale). materials: {nome o etichetta del Body: materiale}."""
+    import claudecad_assembly as ca
+    asm = ca._assembly(assembly)
+    parts = [p for p in ca._parts(asm) if not p.Shape.isNull()]
+    if not parts:
+        raise ValueError(f"l'assieme {asm.Label} non ha pezzi: usa add_part")
+    views = list(views or ["Front", "Top"])
+    res = create_drawing(asm.Name, template, views, scale, projection, False, isometric,
+                         label or f"Tavola {asm.Label}", _sources=parts, _title=asm.Label)
+    doc = o._doc()
+    page = doc.getObject(res["page"])
+    items = ca.bill_of_materials(asm.Name)["items"]
+    materials = dict(materials or {})
+
+    def material_of(it):
+        return str(materials.get(it["label"], materials.get(it["body"], "")))
+
+    def op(doc_):
+        spec = _load(doc_, page)
+        spec["assembly"] = asm.Name
+        out = {"balloons": [], "bom": None}
+        _set_fields(page.Template, {"document_type": "Assembly Drawing"}
+                    if _field_key(dict(page.Template.EditableTexts), "document_type") else {})
+        if balloons:
+            target = next((doc_.getObject(n) for n in spec["cells"]
+                           if _kind(doc_.getObject(n)) == "Isometric"), doc_.getObject(spec["front"]))
+            s = spec["scale"]
+            w, h = _view_size(target)
+            center = target.projectPoint(target.getGeometricCenter())
+            placed = []
+            first_of = {}
+            for p in parts:
+                if p.LinkedObject is not None:
+                    first_of.setdefault(p.LinkedObject.Name, p)
+            for it in items:
+                part = first_of.get(it["body"])
+                if part is None:
+                    continue
+                pt = _visible_point(target, part, [x for x in parts if x.Name != part.Name])
+                q = target.projectPoint(pt) - center
+                ang = math.atan2(q.y, q.x) if (abs(q.x) + abs(q.y)) > 1e-6 else math.pi / 2
+                for _ in range(24):  # pallino fuori dal riquadro della vista, lontano dagli altri
+                    ca_, sa_ = math.cos(ang), math.sin(ang)
+                    t = min((w / 2 + BALLOON_OUT / s) / abs(ca_) if abs(ca_) > 1e-6 else 1e9,
+                            (h / 2 + BALLOON_OUT / s) / abs(sa_) if abs(sa_) > 1e-6 else 1e9)
+                    bx, by = t * ca_, t * sa_
+                    if all(math.hypot(bx - px, by - py) * s >= BALLOON_SEP for px, py in placed):
+                        break
+                    ang += math.radians(15)
+                placed.append((bx, by))
+                b = doc_.addObject("TechDraw::DrawViewBalloon", "Balloon")
+                b.SourceView = target
+                page.addView(b)
+                b.Text = str(it["item"])
+                b.Label = f"Pos {it['item']}"
+                b.OriginX, b.OriginY = q.x, q.y
+                b.X, b.Y = bx, by
+                out["balloons"].append({"balloon": b.Name, "item": it["item"], "part": part.Label,
+                                        "view": target.Name})
+            spec["balloons"] = [x["balloon"] for x in out["balloons"]]
+        if bom:
+            n_rows = len(items) + 1
+            x0, y0, width, row, warn = _bom_place(page, n_rows)
+            sh = doc_.addObject("Spreadsheet::Sheet", "Distinta")
+            sh.Label = f"Distinta {asm.Label}"
+            rows = [BOM_HEAD] + [(str(it["item"]), it["label"], str(it["quantity"]), material_of(it))
+                                 for it in items]
+            for i, r in enumerate(rows, 1):
+                for c, val in zip("ABCD", r):
+                    sh.set(f"{c}{i}", "'" + val if val else "")
+                sh.setRowHeight(str(i), int(round(row / SHEET_UNIT)))
+            fixed = 11.0
+            rest = width - 2 * fixed
+            for c, mm in zip("ABCD", (fixed, rest * 0.6, fixed, rest * 0.4)):
+                sh.setColumnWidth(c, int(round(mm / SHEET_UNIT)))
+            sh.setStyle("A1:D1", "bold")
+            doc_.recompute()
+            sv = doc_.addObject("TechDraw::DrawViewSpreadsheet", "Distinta_tabella")
+            sv.Source = sh
+            sv.CellStart, sv.CellEnd = "A1", f"D{n_rows}"
+            sv.TextSize = round(min(3.0, row * 0.5) / SHEET_UNIT, 1)
+            page.addView(sv)
+            sv.ScaleType = "Custom"
+            sv.Scale = 1.0
+            sv.X = x0 + width / 2.0
+            sv.Y = y0 + row * n_rows / 2.0
+            sv.Label = "Distinta"
+            spec["bom"] = {"sheet": sh.Name, "view": sv.Name}
+            out["bom"] = {"sheet": sh.Name, "view": sv.Name, "rows": len(items),
+                          "box": [o._r(x) for x in (x0, y0, x0 + width, y0 + row * n_rows)]}
+            if warn:
+                out["warning"] = warn
+        _save(doc_, page, spec)
+        doc_.recompute()
+        return out
+
+    extra = o._transaction("Distinta e pallini", op)
+    res["assembly"] = asm.Name
+    res["items"] = [{"item": it["item"], "label": it["label"], "quantity": it["quantity"],
+                     "material": material_of(it)} for it in items]
+    res["balloons"] = extra["balloons"]
+    res["bom"] = extra["bom"]
+    if extra.get("warning"):
+        res["warning"] = extra["warning"]
+    res["note"] = ("tavola creata in due operazioni: per toglierla usa delete_drawing. Distinta e "
+                   "pallini non si aggiornano da soli se l'assieme cambia: elimina e ricrea la tavola")
+    return res
+
+
 def delete_drawing(page):
     """Elimina una tavola: pagina, viste, sezioni, quote e squadratura. Il modello
     3D non viene toccato. Si annulla con undo."""
@@ -1409,7 +1607,8 @@ def delete_drawing(page):
     def collect():
         dims, views, groups = [], [], []
         for x in p.Views:
-            if x.isDerivedFrom("TechDraw::DrawViewDimension"):
+            if x.isDerivedFrom("TechDraw::DrawViewDimension") or \
+                    x.TypeId == "TechDraw::DrawViewBalloon":
                 dims.append(x)
             elif x.TypeId == "TechDraw::DrawProjGroup":
                 groups.append(x)
@@ -1420,6 +1619,9 @@ def delete_drawing(page):
 
     def op(doc):
         dims, views, groups = collect()
+        sheets = [v.Source.Name for v in views
+                  if v.TypeId == "TechDraw::DrawViewSpreadsheet" and v.Source is not None
+                  and v.Source.Name.startswith("Distinta")]
         tpl = p.Template
         tpl_name = tpl.Name if tpl is not None else None
         page_name = p.Name
@@ -1434,6 +1636,9 @@ def delete_drawing(page):
         doc.removeObject(page_name)
         if tpl_name and doc.getObject(tpl_name) is not None:
             doc.removeObject(tpl_name)
+        for n in sheets:
+            if doc.getObject(n) is not None:
+                doc.removeObject(n)
         # i dati di impaginazione in Meta restano: Meta non segue l'undo, e dopo un
         # undo la tavola ripristinata deve restare utilizzabile
         return {"ok": True, "page": page_name, "label": label, "removed": names}

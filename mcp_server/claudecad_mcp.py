@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.9.1"
+VERSION = "0.10.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -74,7 +74,10 @@ mcp = _Server(
         "sul pezzo di riferimento, poi add_joint con riferimenti presi da find_faces/"
         "find_edges sul Body; controlla con get_assembly vincoli violati, pezzi liberi e "
         "interferenze. Preferisci Revolute/Cylindrical sui fori e Distance tra facce "
-        "piane."
+        "piane. Per verificare corse e ingombri usa drive_joint su un intervallo (torna "
+        "da solo alla partenza) e riporta primo contatto e tratto libero; i vincoli "
+        "meccanici (ingranaggi, cinghie, viti) non sono disponibili. Tavola d'assieme "
+        "con create_assembly_drawing, solo su richiesta."
     ),
 )
 
@@ -1021,6 +1024,55 @@ def get_assembly(assembly: str | None = None) -> str:
 def bill_of_materials(assembly: str | None = None) -> str:
     """Distinta base: per ogni Body numero di posizione, quantita', volume e pezzi."""
     return _out(_call("bill_of_materials", assembly))
+
+
+@mcp.tool()
+def drive_joint(joint: str, value: float | None = None, start: float | None = None,
+                end: float | None = None, steps: int = 12, motion: str | None = None,
+                keep: bool | None = None, clearance: bool = False,
+                assembly: str | None = None) -> str:
+    """Muove un vincolo Revolute (gradi), Slider (mm) o Cylindrical (motion "distance" o
+    "angle") e controlla le collisioni tra i pezzi che si muovono e gli altri.
+    Posizioni assolute: quella attuale e' in get_assembly (joints[].position).
+    - value: porta il vincolo a quella posizione e la mantiene (annullabile con undo);
+      keep=false per provare soltanto.
+    - start, end, steps: percorre l'intervallo a passi e alla fine torna alla partenza
+      (keep=true per restare su end). Riporta per ogni passo le interferenze nuove,
+      first_collision (passo e contact_at affinato per bisezione) e free_range.
+    clearance=true aggiunge la distanza minima a ogni passo libero (piu' lento).
+    Si muovono insieme tutti i pezzi collegati a valle del vincolo. I limiti di
+    set_joint_limits sono rispettati: una posizione fuori limite e' rifiutata.
+    Con catene chiuse la posizione dipende dal solutore: controlla reached."""
+    return _out(_call("drive_joint", joint, value, start, end, steps, motion, keep, clearance,
+                      assembly))
+
+
+@mcp.tool()
+def set_joint_limits(joint: str, min: float | str | None = None, max: float | str | None = None,
+                     motion: str | None = None, assembly: str | None = None) -> str:
+    """Limiti di corsa di un vincolo Revolute (gradi), Slider (mm) o Cylindrical (motion).
+    min/max: numero, nome di un parametro o espressione; None toglie quel limite.
+    Sono scritti nelle proprieta' del vincolo di FreeCAD e rispettati da drive_joint;
+    il solutore di FreeCAD 1.1.3 non li applica quando risolve l'assieme."""
+    return _out(_call("set_joint_limits", joint, min, max, motion, assembly))
+
+
+@mcp.tool()
+def create_assembly_drawing(assembly: str | None = None,
+                            template: str = "A3_Landscape_ISO5457_minimal",
+                            views: list[str] | None = None, scale: str = "auto",
+                            projection: str = "First angle", isometric: bool = True,
+                            balloons: bool = True, bom: bool = True,
+                            materials: dict | None = None, label: str | None = None) -> str:
+    """Tavola d'assieme: viste dell'assieme (default Front e Top, piu' isometrica),
+    pallini con i numeri di posizione sull'isometrica e distinta base sulla pagina
+    (Pos., Descrizione, Q.ta', Materiale) accanto al cartiglio. materials: {nome o
+    etichetta del Body: materiale}. Poi usa set_title_block, screenshot con
+    view="page" ed export_drawing come per le tavole dei pezzi. La tavola mostra
+    l'assieme nella posizione attuale (drive_joint). Distinta e pallini non si
+    aggiornano da soli: se l'assieme cambia, delete_drawing e ricrea."""
+    return _out(_call("create_assembly_drawing", assembly, template, views, scale, projection,
+                      isometric, balloons, bom, materials, label))
 
 
 def main():

@@ -51,6 +51,12 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   riferimento, poi add_joint con riferimenti da find_faces/find_edges sul Body.
   Preferisci Revolute o Cylindrical sui fori e Distance tra facce piane. Dopo
   ogni vincolo controlla check, pezzi liberi e interferenze.
+- Movimento negli assiemi: per verificare corse e ingombri usa drive_joint
+  su un intervallo (alla fine l'assieme torna alla partenza) e riporta
+  primo contatto e tratto libero; per lasciare l'assieme in una posizione
+  usa drive_joint con value. I limiti di corsa si impostano con
+  set_joint_limits. La tavola d'assieme (create_assembly_drawing) si fa
+  solo su richiesta; dopo, controlla pallini e distinta con lo screenshot.
 - Messe in tavola: proiezione europea (First angle) salvo richiesta diversa;
   cartiglio compilato (titolo, materiale, numero disegno: chiedili se mancano).
   Dopo le quote controlla drawing_layout e fai screenshot con view="page";

@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.9.1"
+VERSION = "0.10.0"
 
 EXPORTED = [
     "version",
@@ -91,6 +91,9 @@ EXPORTED = [
     "solve_assembly",
     "get_assembly",
     "bill_of_materials",
+    "drive_joint",
+    "set_joint_limits",
+    "create_assembly_drawing",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -2848,7 +2851,7 @@ def check_interference(body_a, body_b):
 # ---------------------------------------------------------------- messe in tavola
 
 from claudecad_drawing import (  # noqa: E402,F401
-    add_dimension, add_section, auto_dimension, create_drawing, drawing_layout,
+    add_dimension, add_section, auto_dimension, create_assembly_drawing, create_drawing, drawing_layout,
     delete_drawing, export_drawing, find_view_edges, move_dimension, page_screenshot,
     set_title_block)
 
@@ -2897,5 +2900,5 @@ if "claudecad_assembly" in _sys.modules:
     _importlib.reload(_sys.modules["claudecad_assembly"])
 
 from claudecad_assembly import (  # noqa: E402,F401
-    add_joint, add_part, bill_of_materials, create_assembly, get_assembly, ground_part,
-    solve_assembly)
+    add_joint, add_part, bill_of_materials, create_assembly, drive_joint, get_assembly,
+    ground_part, set_joint_limits, solve_assembly)

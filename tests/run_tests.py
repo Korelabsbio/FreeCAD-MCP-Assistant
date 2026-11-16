@@ -880,6 +880,167 @@ def _text_h(d, feature):
     return o._text_extent(f.Profile[0] if isinstance(f.Profile, tuple) else f.Profile)["height_mm"]
 
 
+def run_assembly_100():
+    print("\n--- Assiemi: movimento, limiti, tavola d'assieme (0.10.0)")
+    import math
+    import claudecad_assembly as ca
+    o.new_document("AM")
+    doc = App.ActiveDocument
+    fl = o.create_body("Flangia")["body"]
+    ring(fl, 40, 15, 10, "Disco")
+    ru = o.create_body("Ruota")["body"]
+    s = o.create_sketch(ru, "XY_Plane")["sketch"]
+    o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": 25},
+                       {"type": "circle", "center": [0, 0], "r": 15},
+                       {"type": "circle", "center": [20, 0], "r": 2}])
+    o.pad(s, 8, False, False, "Corona")
+    pin = o.create_body("Perno")["body"]
+    s = o.create_sketch(pin, "XY_Plane")["sketch"]
+    o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": 2}])
+    o.pad(s, 20, False, False, "Spina")
+    a = o.create_assembly("Gruppo")
+    asm = doc.getObject(a["assembly"])
+    pf, pr, pp = o.add_part(fl), o.add_part(ru), o.add_part(pin)
+    o.ground_part("Flangia_1")
+    fe = o.find_edges({"type": "circle", "radius": 15, "z": 10}, fl)["edges"][0]["name"]
+    re_ = o.find_edges({"type": "circle", "radius": 15, "z": 0}, ru)["edges"][0]["name"]
+    rev = o.add_joint("Revolute", "Flangia_1", fe, "Ruota_1", re_, skip_dry_run=True)["joint"]
+    he = o.find_edges({"type": "circle", "radius": 2, "z": 8}, ru)["edges"][0]["name"]
+    pe = o.find_edges({"type": "circle", "radius": 2, "z": 0}, pin)["edges"][0]["name"]
+    fix = o.add_joint("Fixed", "Ruota_1", he, "Perno_1", pe, skip_dry_run=True)["joint"]
+    P = doc.getObject(pp["part"])
+    j0 = [c for c in o.get_assembly()["joints"] if c["joint"] == rev][0]
+    check("get_assembly: posizione del vincolo rotoidale", j0.get("position") == {"angle": 0.0}, j0)
+    r = o.drive_joint(rev, 30)
+    b = P.Placement.Base
+    check("drive_joint 30 gradi: ruota e perno fissato a valle si muovono insieme",
+          r["ok"] and r["kept"] and r["moving_parts"] == ["Ruota_1", "Perno_1"]
+          and near(r["final_position"], 30) and near(b.x, 20 * math.cos(math.radians(30)), 1e-3)
+          and near(b.y, 10, 1e-3), (r, b))
+    check("drive_joint: nessun vincolo violato dopo il movimento", o.get_assembly()["violated"] == [])
+    o.undo(1)
+    check("undo del movimento", near(P.Placement.Base.y, 0, 1e-6) and near(P.Placement.Base.x, 20, 1e-6))
+    undo_before = list(doc.UndoNames)
+    r = o.drive_joint(rev, 75, keep=False)
+    check("drive_joint keep=False: posizione provata e assieme ripristinato",
+          r["ok"] and near(r["positions"][0]["position"], 75) and r["restored"] and not r["kept"]
+          and near(r["final_position"], 0) and list(doc.UndoNames) == undo_before, r)
+    check("prova di movimento nel registro", o.get_plan()["log"][-1]["outcome"] == "prova")
+    expect_error("drive_joint su un vincolo Fixed", lambda: o.drive_joint(fix, 10), "ValueError")
+    expect_error("drive_joint senza posizione", lambda: o.drive_joint(rev), "ValueError")
+    expect_error("vincolo inesistente", lambda: o.drive_joint("Nessuno", 10), "ValueError")
+    # limiti
+    r = o.set_joint_limits(rev, -30, 60)
+    check("set_joint_limits: limiti registrati sul vincolo di FreeCAD",
+          r["limits"] == {"min": -30.0, "max": 60.0} and doc.getObject(rev).EnableAngleMax
+          and near(doc.getObject(rev).AngleMax.Value, 60), r)
+    expect_error("drive_joint oltre il limite", lambda: o.drive_joint(rev, 100), "ValueError")
+    expect_error("intervallo oltre il limite", lambda: o.drive_joint(rev, None, 0, 90, 3), "ValueError")
+    r = o.drive_joint(rev, 45)
+    check("drive_joint entro i limiti", r["ok"] and near(r["final_position"], 45), r)
+    o.set_parameter("corsa_max", 40, "deg")
+    r = o.set_joint_limits(rev, -30, "corsa_max")
+    check("limite collegato a un parametro; posizione fuori limite segnalata",
+          r["limits"]["max"] == 40 and "warning" in r, r)
+    jr = [c for c in o.get_assembly()["joints"] if c["joint"] == rev][0]
+    check("get_assembly: limiti e fuori limite", jr.get("limits") and jr.get("outside_limits") is True, jr)
+    r = o.set_joint_limits(rev)
+    check("limiti tolti", r["limits"] is None and not doc.getObject(rev).EnableAngleMin, r)
+    expect_error("limiti con min >= max", lambda: o.set_joint_limits(rev, 50, 10), "ValueError")
+    o.drive_joint(rev, 0)
+
+    # corsa con collisione: manicotto su un'asta con collare
+    o.new_document("AC")
+    doc = App.ActiveDocument
+    rod = o.create_body("Asta")["body"]
+    s = o.create_sketch(rod, "XY_Plane")["sketch"]
+    o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": 5}])
+    o.pad(s, 100, False, False, "Stelo")
+    s = o.create_sketch(rod, "XY_Plane", 80)["sketch"]
+    o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": 12}])
+    o.pad(s, 10, False, False, "Collare")
+    sl = o.create_body("Manicotto")["body"]
+    ring(sl, 10, 5, 20, "Tubo")
+    o.create_assembly("Guida")
+    o.add_part(rod)
+    ps = o.add_part(sl)
+    o.ground_part("Asta_1")
+    e1 = o.find_edges({"type": "circle", "radius": 5, "z": 0}, rod)["edges"][0]["name"]
+    e2 = o.find_edges({"type": "circle", "radius": 5, "z": 0}, sl)["edges"][0]["name"]
+    sld = o.add_joint("Slider", "Asta_1", e1, "Manicotto_1", e2, skip_dry_run=True)["joint"]
+    S = doc.getObject(ps["part"])
+    r = o.drive_joint(sld, None, 0, 80, 8)
+    fc = r.get("first_collision") or {}
+    check("corsa 0..80: prima collisione al passo 70, contatto affinato a 60",
+          fc.get("target") == 70 and near(fc.get("contact_at"), 60, 0.1)
+          and fc["collisions"][0]["part_a"] == "Manicotto_1", fc)
+    check("corsa: tratto libero 0..60, 9 posizioni, assieme tornato alla partenza",
+          near(r["free_range"][1], 60, 0.1) and len(r["positions"]) == 9 and r["restored"]
+          and near(S.Placement.Base.z, 0, 1e-6), (r["free_range"], S.Placement.Base))
+    r = o.drive_joint(sld, None, 0, 50, 5, clearance=True)
+    check("corsa libera: nessuna collisione, distanza minima riportata",
+          "first_collision" not in r and r["free_range"] == [0, 50]
+          and near(r["positions"][-1]["min_clearance_mm"], 0, 1e-6)
+          and r["positions"][-1]["collisions"] == [], r["positions"][-1])
+    r = o.drive_joint(sld, None, 0, 40, 4, keep=True)
+    check("corsa con keep=True: resta sulla posizione finale", r["kept"] and near(S.Placement.Base.z, 40, 1e-6), r)
+    o.undo(1)
+    # vincolo con il pezzo fisso come secondo riferimento: si muove il lato del pezzo 1
+    o.new_document("AI")
+    doc = App.ActiveDocument
+    fl = o.create_body("Flangia")["body"]
+    ring(fl, 40, 15, 10, "Disco")
+    ru = o.create_body("Ruota")["body"]
+    ring(ru, 25, 15, 8, "Corona")
+    o.create_assembly("Inverso")
+    pf, pr = o.add_part(fl), o.add_part(ru)
+    o.ground_part("Flangia_1")
+    fe = o.find_edges({"type": "circle", "radius": 15, "z": 10}, fl)["edges"][0]["name"]
+    re_ = o.find_edges({"type": "circle", "radius": 15, "z": 0}, ru)["edges"][0]["name"]
+    inv = o.add_joint("Revolute", "Ruota_1", re_, "Flangia_1", fe, skip_dry_run=True)["joint"]
+    f_before = doc.getObject(pf["part"]).Placement
+    r = o.drive_joint(inv, 25)
+    check("pezzo fisso come secondo riferimento: si muove la ruota, la flangia resta ferma",
+          r["ok"] and r["moving_parts"] == ["Ruota_1"] and near(r["final_position"], 25)
+          and doc.getObject(pf["part"]).Placement.isSame(f_before, 1e-9) and "note" in r, r)
+
+    # tavola d'assieme
+    o.add_part(ru)
+    r = o.create_assembly_drawing(None, "A4_Landscape_ISO5457_minimal", None, "auto", "First angle",
+                                  True, True, True, {"Flangia": "S235JR"})
+    page = doc.getObject(r["page"])
+    check("tavola d'assieme: viste Front, Top e isometrica, senza problemi",
+          sorted(v["kind"] for v in r["views"]) == ["Front", "Isometric", "Top"] and r["problems"] == [],
+          (r["views"], r["problems"]))
+    check("distinta: 2 voci, quantita' 2 per la ruota, materiale indicato",
+          [(i["label"], i["quantity"], i["material"]) for i in r["items"]]
+          == [("Flangia", 1, "S235JR"), ("Ruota", 2, "")], r["items"])
+    sh = doc.getObject(r["bom"]["sheet"])
+    check("distinta nel foglio della pagina", sh.get("B2") == "Flangia" and sh.get("C3") == "2"
+          and sh.get("A1") == "Pos.", (sh.get("B2"), sh.get("C3")))
+    box = r["bom"]["box"]
+    check("distinta nella fascia accanto al cartiglio, dentro la squadratura",
+          near(box[0], 20) and near(box[1], 10) and box[2] <= 107 + 1e-6 and "warning" not in r, box)
+    bl = [doc.getObject(x["balloon"]) for x in r["balloons"]]
+    check("un pallino per voce della distinta, sull'isometrica",
+          [x.Text for x in bl] == ["1", "2"] and all(x.SourceView.Name.startswith("Isometric") for x in bl),
+          r["balloons"])
+    iso = bl[0].SourceView
+    w, h = __import__("claudecad_drawing")._view_size(iso)
+    check("pallini fuori dal riquadro della vista",
+          all(abs(x.X.Value) >= w / 2 or abs(x.Y.Value) >= h / 2 for x in bl),
+          [(x.X.Value, x.Y.Value) for x in bl])
+    check("cartiglio: titolo dell'assieme", "Inverso" in r["fields"].values() or
+          "Inverso" in dict(page.Template.EditableTexts).values())
+    n_td = lambda: len([x for x in doc.Objects if x.TypeId.startswith("TechDraw::")
+                        or x.Name.startswith("Distinta")])
+    check("oggetti della tavola presenti", n_td() >= 9, n_td())
+    o.delete_drawing(page.Name)
+    check("delete_drawing: tolti pagina, viste, pallini, tabella e foglio della distinta", n_td() == 0, n_td())
+    expect_error("tavola d'assieme senza assieme", lambda: (o.new_document("AV"), o.create_assembly_drawing()),
+                 "ValueError")
+
+
 def ring(body, ro, ri, h, label):
     s = o.create_sketch(body, "XY_Plane")["sketch"]
     o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": ro},
@@ -1662,6 +1823,7 @@ try:
     run_robustness()
     run_limits_063()
     run_assembly_070()
+    run_assembly_100()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

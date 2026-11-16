@@ -200,6 +200,17 @@ def _interferences(asm):
 
 def _report(asm, code=None):
     checks = check_joints(asm)
+    for c, j in zip(checks, _joints(asm)):
+        pos = _joint_position(j)
+        if pos:
+            c["position"] = pos
+            lim = _joint_limits(j)
+            if lim:
+                c["limits"] = lim
+                for k, lm in lim.items():
+                    if (lm["min"] is not None and pos[k] < lm["min"] - POS_TOL[k]) or \
+                            (lm["max"] is not None and pos[k] > lm["max"] + POS_TOL[k]):
+                        c["outside_limits"] = True
     grounded = {g.Name for g in _grounded(asm)}
     free = []
     for p in _parts(asm):
@@ -500,6 +511,344 @@ def add_joint(type, part1, ref1, part2, ref2, value=None, label=None, assembly=N
     res["dry_run"] = dict(dry_info, result=dry)
     res["seconds"] = round(time.time() - t0, 1)
     return res
+
+
+# ---------------------------------------------------------------- movimento dei vincoli (0.10.0)
+#
+# Verificato su FreeCAD 1.1.3 (Linux):
+# - spostando il pezzo mobile E tutti i pezzi a valle lungo il grado di liberta' del
+#   vincolo e poi risolvendo, l'assieme resta nella posizione voluta; spostando solo
+#   il pezzo mobile il solutore lo riporta indietro verso i pezzi fissati a lui;
+# - asm.solve() NON applica i limiti del vincolo (EnableAngleMin, LengthMax, ...): con
+#   limite 60 gradi una posizione a 100 e' accettata con codice 0. I limiti sono
+#   quindi controllati qui;
+# - i vincoli meccanici (Gears, Belt, RackPinion, Screw) non accoppiano i movimenti
+#   con asm.solve(): la ruota condotta resta ferma. Non sono esposti.
+
+DRIVABLE = {"Revolute": ("angle",), "Slider": ("distance",), "Cylindrical": ("distance", "angle")}
+UNIT = {"angle": "deg", "distance": "mm"}
+LIMIT_PROPS = {"angle": ("AngleMin", "AngleMax"), "distance": ("LengthMin", "LengthMax")}
+POS_TOL = {"angle": 1e-2, "distance": 1e-3}
+BISECT_STEPS = 8
+
+
+def _joint(asm, name):
+    for j in _joints(asm):
+        if name in (j.Name, j.Label):
+            return j
+    raise ValueError(f"'{name}' non e' un vincolo dell'assieme {asm.Label}: "
+                     f"{', '.join(j.Label for j in _joints(asm)) or 'nessun vincolo'}")
+
+
+def _jcs(j):
+    import UtilsAssembly
+    return (UtilsAssembly.getJcsGlobalPlc(j.Placement1, j.Reference1),
+            UtilsAssembly.getJcsGlobalPlc(j.Placement2, j.Reference2))
+
+
+def _joint_position(j):
+    """Posizione del pezzo 2 rispetto al pezzo 1 lungo i gradi di liberta' del vincolo:
+    angolo attorno all'asse (gradi) e/o distanza lungo l'asse (mm)."""
+    kinds = DRIVABLE.get(j.JointType)
+    if not kinds:
+        return None
+    try:
+        p1, p2 = _jcs(j)
+    except Exception:
+        return None
+    z = p1.Rotation.multVec(App.Vector(0, 0, 1))
+    out = {}
+    if "angle" in kinds:
+        x1 = p1.Rotation.multVec(App.Vector(1, 0, 0))
+        x2 = p2.Rotation.multVec(App.Vector(1, 0, 0))
+        out["angle"] = o._r(math.degrees(math.atan2(x1.cross(x2).dot(z), x1.dot(x2))))
+    if "distance" in kinds:
+        out["distance"] = o._r((p2.Base - p1.Base).dot(z))
+    return out
+
+
+def _limit_value(j, prop):
+    if not getattr(j, "Enable" + prop, False):
+        return None
+    return o._r(_value(j, prop))
+
+
+def _joint_limits(j):
+    kinds = DRIVABLE.get(j.JointType) or ()
+    out = {}
+    for k in kinds:
+        lo, hi = (_limit_value(j, p) for p in LIMIT_PROPS[k])
+        if lo is not None or hi is not None:
+            out[k] = {"min": lo, "max": hi}
+    return out
+
+
+def _joint_parts(j):
+    return j.Reference1[0], j.Reference2[0]
+
+
+def _moving_side(asm, j):
+    """Pezzi che si muovono guidando il vincolo. Restituisce (pezzi, verso, anello):
+    verso +1 se si muove il lato del pezzo 2, -1 se si muove il lato del pezzo 1
+    (quando il pezzo 2 e' dal lato fisso); anello=True se i due lati sono collegati
+    anche da altri vincoli (catena chiusa)."""
+    part1, part2 = _joint_parts(j)
+    adj = {}
+    for k in _joints(asm):
+        if k.Name == j.Name or getattr(k, "Suppressed", False):
+            continue
+        try:
+            a, b = _joint_parts(k)
+        except Exception:
+            continue
+        if a is None or b is None:
+            continue
+        adj.setdefault(a.Name, set()).add(b.Name)
+        adj.setdefault(b.Name, set()).add(a.Name)
+    grounded = {g.Name for g in _grounded(asm)}
+
+    def side(start):
+        seen, todo = {start.Name}, [start.Name]
+        while todo:
+            for n in adj.get(todo.pop(), ()):
+                if n not in seen:
+                    seen.add(n)
+                    todo.append(n)
+        return seen
+    s2, s1 = side(part2), side(part1)
+    loop = part1.Name in s2
+    doc = asm.Document
+    if not loop and not (s2 & grounded):
+        return [doc.getObject(n) for n in sorted(s2)], 1, False
+    if not loop and not (s1 & grounded):
+        return [doc.getObject(n) for n in sorted(s1)], -1, False
+    return [part2], 1, True
+
+
+def _apply_delta(j, kind, parts, sign, delta, base):
+    """Sposta i pezzi di delta lungo il grado di liberta', partendo da base
+    ({nome: Placement})."""
+    p1, _ = _jcs(j)
+    z = p1.Rotation.multVec(App.Vector(0, 0, 1))
+    if kind == "angle":
+        t = App.Placement(App.Vector(0, 0, 0), App.Rotation(z, sign * delta), p1.Base)
+    else:
+        t = App.Placement(z * (sign * delta), App.Rotation())
+    for p in parts:
+        p.Placement = t.multiply(base[p.Name])
+
+
+def _ang_diff(a, b):
+    return (a - b + 180.0) % 360.0 - 180.0
+
+
+def _pairs(asm, moving):
+    names = {p.Name for p in moving}
+    others = [p for p in _parts(asm) if p.Name not in names and not p.Shape.isNull()]
+    return [(a, b) for a in moving if not a.Shape.isNull() for b in others]
+
+
+def _collisions(pairs, baseline=()):
+    out = []
+    for a, b in pairs:
+        try:
+            common = a.Shape.common(b.Shape)
+            vol = common.Volume if not common.isNull() else 0.0
+        except Exception:
+            continue
+        if vol > 1e-6 and (a.Label, b.Label) not in baseline:
+            out.append({"part_a": a.Label, "part_b": b.Label, "common_volume_mm3": o._r(vol)})
+    return out
+
+
+def _clearance(pairs):
+    best = None
+    for a, b in pairs:
+        try:
+            d = a.Shape.distToShape(b.Shape)[0]
+        except Exception:
+            continue
+        best = d if best is None else min(best, d)
+    return None if best is None else o._r(best)
+
+
+def drive_joint(joint, value=None, start=None, end=None, steps=12, motion=None, keep=None,
+                clearance=False, assembly=None):
+    """Muove un vincolo Revolute (gradi), Slider (mm) o Cylindrical (motion: 'distance'
+    o 'angle') e controlla le collisioni.
+    - value: porta il vincolo a quella posizione e la mantiene (keep=False per provare
+      soltanto);
+    - start, end, steps: percorre l'intervallo a passi e alla fine torna alla posizione
+      di partenza (keep=True per restare su end). Riporta per ogni passo interferenze
+      nuove, la prima collisione (affinata per bisezione) e il tratto libero.
+    Le posizioni sono assolute: la posizione attuale e' in get_assembly."""
+    asm = _assembly(assembly)
+    j = _joint(asm, joint)
+    kinds = DRIVABLE.get(j.JointType)
+    if not kinds:
+        raise ValueError(f"{j.Label} e' di tipo {j.JointType}: si possono muovere solo i vincoli "
+                         f"{', '.join(DRIVABLE)}")
+    kind = motion or (kinds[0] if len(kinds) == 1 else None)
+    if kind not in kinds:
+        raise ValueError(f"{j.Label} ({j.JointType}): indica motion = {' o '.join(kinds)}")
+    sweep = start is not None or end is not None
+    if sweep == (value is not None):
+        raise ValueError("indica value (una posizione) oppure start e end (un intervallo)")
+    if sweep:
+        if start is None or end is None:
+            raise ValueError("per un intervallo servono sia start sia end")
+        n = max(1, min(int(steps), 360))
+        targets = [float(start) + (float(end) - float(start)) * i / n for i in range(n + 1)]
+    else:
+        targets = [float(value)]
+    keep = (not sweep) if keep is None else bool(keep)
+    lim = _joint_limits(j).get(kind)
+    if lim:
+        bad = [t for t in targets if (lim["min"] is not None and t < lim["min"] - 1e-9)
+               or (lim["max"] is not None and t > lim["max"] + 1e-9)]
+        if bad:
+            raise ValueError(f"{j.Label}: posizione {o._r(bad[0])} {UNIT[kind]} fuori dai limiti del vincolo "
+                             f"({lim['min']} .. {lim['max']}). Cambia i limiti con set_joint_limits")
+    parts, sign, loop = _moving_side(asm, j)
+    doc = asm.Document
+    pos0 = _joint_position(j)[kind]
+    base = {p.Name: p.Placement for p in _parts(asm)}
+    pairs = _pairs(asm, parts)
+    baseline = {(c["part_a"], c["part_b"]) for c in _collisions(pairs)}
+
+    def go(target):
+        delta = _ang_diff(target, pos0) if kind == "angle" else target - pos0
+        for p in _parts(asm):  # si riparte sempre dalla posizione iniziale: niente derive
+            p.Placement = base[p.Name]
+        _apply_delta(j, kind, parts, sign, delta, base)
+        code = _solve(asm)
+        got = _joint_position(j)[kind]
+        err = abs(_ang_diff(got, target)) if kind == "angle" else abs(got - target)
+        return code, got, err
+
+    def run(doc_):
+        rows, first, last_free = [], None, None
+        for t in targets:
+            code, got, err = go(t)
+            viol = [c["label"] for c in check_joints(asm) if c["ok"] is False]
+            col = _collisions(pairs, baseline)
+            row = {"target": o._r(t), "position": got, "reached": err <= POS_TOL[kind] and not viol,
+                   "collisions": col}
+            if viol:
+                row["violated"] = viol
+            if clearance and not col:
+                row["min_clearance_mm"] = _clearance(pairs)
+            rows.append(row)
+            if col and first is None:
+                first = {"target": o._r(t), "collisions": col}
+                if last_free is not None:  # affina il punto di primo contatto
+                    lo, hi = last_free, t
+                    for _ in range(BISECT_STEPS):
+                        mid = (lo + hi) / 2.0
+                        go(mid)
+                        if _collisions(pairs, baseline):
+                            hi = mid
+                        else:
+                            lo = mid
+                    first["contact_at"] = o._r(lo)
+            if not col and first is None:
+                last_free = t
+        if keep:
+            code, got, err = go(targets[-1])
+        else:
+            for p in _parts(asm):
+                p.Placement = base[p.Name]
+            _solve(asm)
+        doc_.recompute()
+        res = {"ok": all(r["reached"] for r in rows), "joint": j.Name, "label": j.Label,
+               "type": j.JointType, "motion": kind, "unit": UNIT[kind],
+               "moving_parts": [p.Label for p in parts], "start_position": pos0,
+               "positions": rows, "final_position": _joint_position(j)[kind], "kept": keep}
+        if lim:
+            res["limits"] = lim
+        if baseline:
+            res["already_interfering"] = sorted(f"{a} / {b}" for a, b in baseline)
+        if first:
+            res["first_collision"] = first
+        if sweep:
+            free_to = first.get("contact_at", last_free) if first else targets[-1]
+            res["free_range"] = None if (first and last_free is None) else [o._r(targets[0]), o._r(free_to)]
+        if loop:
+            res["warning"] = ("catena chiusa: i due lati del vincolo sono collegati anche da altri "
+                              "vincoli; la posizione raggiunta dipende dal solutore (vedi reached)")
+        if sign < 0:
+            res["note"] = "il pezzo 2 del vincolo e' dal lato fisso: si muove il lato del pezzo 1"
+        return res
+
+    label = (f"muovi {j.Label} {o._r(targets[0])}..{o._r(targets[-1])} {UNIT[kind]}" if sweep
+             else f"muovi {j.Label} a {o._r(targets[0])} {UNIT[kind]}")
+    if keep:
+        res = o._transaction(label, run)
+        if not res["ok"]:
+            res["hint"] = "posizione non raggiunta: annulla con undo se non e' quella voluta"
+        return res
+    if not doc.UndoMode:
+        doc.UndoMode = 1
+    undo_top = list(doc.UndoNames)
+    doc.openTransaction("ClaudeCAD prova movimento")
+    try:
+        res = run(doc)
+    finally:
+        doc.abortTransaction()
+        for p in _parts(asm):
+            if p.Placement != base[p.Name]:
+                p.Placement = base[p.Name]
+        doc.recompute()
+    res["restored"] = (list(doc.UndoNames) == undo_top
+                       and all(p.Placement.isSame(base[p.Name], 1e-7) for p in _parts(asm)))
+    res["final_position"] = _joint_position(j)[kind]
+    o._log_action(doc, "prova: " + label, "prova", None if res["restored"] else "assieme non ripristinato")
+    return res
+
+
+def set_joint_limits(joint, min=None, max=None, motion=None, assembly=None):
+    """Limiti di corsa di un vincolo Revolute (gradi), Slider (mm) o Cylindrical (motion
+    'distance' o 'angle'). min/max: numero, nome di un parametro o espressione; None
+    toglie quel limite. I limiti sono rispettati da drive_joint; il solutore di
+    FreeCAD 1.1.3 non li applica quando risolve."""
+    asm = _assembly(assembly)
+    j = _joint(asm, joint)
+    kinds = DRIVABLE.get(j.JointType)
+    if not kinds:
+        raise ValueError(f"{j.Label} e' di tipo {j.JointType}: limiti solo per {', '.join(DRIVABLE)}")
+    kind = motion or (kinds[0] if len(kinds) == 1 else None)
+    if kind not in kinds:
+        raise ValueError(f"{j.Label} ({j.JointType}): indica motion = {' o '.join(kinds)}")
+    doc = asm.Document
+    names = {p["name"] for p in o._list_parameters(doc)}
+    vals = []
+    for v in (min, max):
+        if isinstance(v, str):
+            expr = o._qualify(v, names)
+            vals.append((_eval_expr(doc, expr), expr))
+        else:
+            vals.append((None if v is None else float(v), None))
+    (lo, _), (hi, _) = vals
+    if lo is not None and hi is not None and lo >= hi:
+        raise ValueError(f"min ({lo}) deve essere minore di max ({hi})")
+
+    def op(doc_):
+        for prop, (num, expr) in zip(LIMIT_PROPS[kind], vals):
+            j.setExpression(prop, None)
+            setattr(j, "Enable" + prop, num is not None)
+            if num is not None:
+                setattr(j, prop, num)
+                if expr:
+                    j.setExpression(prop, expr)
+        doc_.recompute()
+        pos = _joint_position(j)[kind]
+        res = {"ok": True, "joint": j.Name, "label": j.Label, "motion": kind, "unit": UNIT[kind],
+               "limits": _joint_limits(j).get(kind), "position": pos}
+        if (lo is not None and pos < lo - POS_TOL[kind]) or (hi is not None and pos > hi + POS_TOL[kind]):
+            res["warning"] = (f"la posizione attuale ({pos} {UNIT[kind]}) e' fuori dai limiti: "
+                              "portala dentro con drive_joint")
+        return res
+    return o._transaction(f"limiti {j.Label}", op)
 
 
 def _eval_expr(doc, expr):

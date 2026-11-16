@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.9.1**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.10.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
 nella vista frontale). 0.8.0 (fasi del piano e registro delle operazioni) verificata con i test
@@ -27,7 +27,7 @@ automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nu
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (75)
+## Strumenti (78)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -47,7 +47,7 @@ automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nu
 | Altro | `undo`, `screenshot` (anche di una tavola: `view="page"`) |
 | Robustezza | `status`, `reload_addon` |
 | Albero | `rename_object`, `set_visibility` |
-| Assiemi | `create_assembly`, `add_part`, `ground_part`, `add_joint`, `solve_assembly`, `get_assembly`, `bill_of_materials` |
+| Assiemi | `create_assembly`, `add_part`, `ground_part`, `add_joint`, `solve_assembly`, `get_assembly`, `bill_of_materials`, `drive_joint`, `set_joint_limits`, `create_assembly_drawing` |
 
 Ogni operazione che modifica il documento è una transazione: un solo
 *Undo* la annulla per intero.
@@ -136,6 +136,39 @@ piano d'origine o a un piano datum, e lo usa come profilo di un **Pad** (rilievo
 Con le animazioni di navigazione attive (default di FreeCAD) `screenshot` poteva
 salvare l'immagine a metà della rotazione: una vista «dall'alto» inclinata, osservata
 dopo una vista isometrica. Ora le animazioni sono sospese durante il cambio di vista.
+
+## Assiemi: movimento, limiti, tavola d'assieme (0.10.0)
+
+Comportamenti verificati su FreeCAD 1.1.3 per Linux (i test accettano solo ciò che è
+stato misurato; su Windows il solutore si è già comportato in modo diverso, vedi 0.7.0).
+
+- **`drive_joint`** muove un vincolo Revolute (gradi), Slider (mm) o Cylindrical
+  (`motion`). Sposta il pezzo mobile **e tutti i pezzi a valle** lungo il grado di
+  libertà, poi risolve e verifica: spostando solo il pezzo mobile il solutore lo
+  riporta indietro verso i pezzi fissati a lui. Le posizioni sono assolute (pezzo 2
+  rispetto al pezzo 1 del vincolo; quella attuale è in `get_assembly`).
+  - `value`: posizione mantenuta, annullabile con undo (`keep=false` per provare).
+  - `start`, `end`, `steps`: corsa a passi con le interferenze nuove a ogni passo, la
+    prima collisione con il punto di contatto affinato per bisezione (`contact_at`)
+    e il tratto libero (`free_range`); alla fine l'assieme torna alla partenza e la
+    cronologia di undo resta invariata (voce «prova» nel registro).
+  - Se il pezzo fisso è il secondo riferimento del vincolo si muove il lato del
+    pezzo 1. Con catene chiuse la posizione raggiunta dipende dal solutore (`reached`).
+- **`set_joint_limits`** scrive i limiti nelle proprietà del vincolo di FreeCAD
+  (`EnableAngleMin`, `AngleMax`, `LengthMin`…), anche collegati ai parametri.
+  `asm.solve()` **non li applica** (con limite 60° una posizione a 100° è accettata con
+  codice 0): li fa rispettare `drive_joint`, e `get_assembly` segnala `outside_limits`.
+- **Vincoli meccanici non esposti**: con un vincolo Gears tra due ruote rotoidali,
+  ruotando la prima e risolvendo la seconda resta ferma; l'API di simulazione non è
+  importabile senza interfaccia grafica. Rimandati alla fase degli ingranaggi.
+- **`create_assembly_drawing`**: tavola con i pezzi dell'assieme come sorgente delle
+  viste (default Front, Top e isometrica, A3), pallini `DrawViewBalloon` sull'isometrica
+  (uno per voce, su un punto visibile del pezzo, fuori dal riquadro della vista) e
+  distinta `DrawViewSpreadsheet` nella fascia a sinistra del cartiglio. Il foglio della
+  distinta è disegnato in unità di 25,4/96 mm. Distinta e pallini non si aggiornano da
+  soli: `delete_drawing` (che toglie anche pallini, tabella e foglio) e ricreare.
+- `drive_joint` chiama il solutore nel FreeCAD aperto, senza la prova in un processo
+  separato usata da `add_joint`: muove vincoli già verificati.
 
 ## Piano e pannello (fase 3)
 
@@ -497,8 +530,8 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`328/328 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate, 20 testo,
-21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi).
+`360/360 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate, 20 testo,
+21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi, 32 movimento e tavola d'assieme).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server
 sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga
