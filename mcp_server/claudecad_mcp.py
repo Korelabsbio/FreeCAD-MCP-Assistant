@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -76,8 +76,12 @@ mcp = _Server(
         "interferenze. Preferisci Revolute/Cylindrical sui fori e Distance tra facce "
         "piane. Per verificare corse e ingombri usa drive_joint su un intervallo (torna "
         "da solo alla partenza) e riporta primo contatto e tratto libero; i vincoli "
-        "meccanici (ingranaggi, cinghie, viti) non sono disponibili. Tavola d'assieme "
-        "con create_assembly_drawing, solo su richiesta."
+        "meccanici di FreeCAD (ingranaggi, cinghie, viti) non accoppiano: usa "
+        "couple_joints. Tavola d'assieme con create_assembly_drawing, solo su richiesta. "
+        "Ruote dentate: add_gear in un Body vuoto per ruota, poi gear_pair per "
+        "posizionarle e verificarle; riporta gioco e distanza tra i fianchi. Per pezzi da "
+        "stampare in un pezzo solo chiedi o proponi un gioco tra i fianchi di almeno "
+        "0,2 mm (profile_shift) e verifica il movimento."
     ),
 )
 
@@ -1073,6 +1077,54 @@ def create_assembly_drawing(assembly: str | None = None,
     aggiornano da soli: se l'assieme cambia, delete_drawing e ricrea."""
     return _out(_call("create_assembly_drawing", assembly, template, views, scale, projection,
                       isometric, balloons, bom, materials, label))
+
+
+@mcp.tool()
+def add_gear(teeth: int, module: float, thickness_mm: float, pressure_angle_deg: float = 20.0,
+             internal: bool = False, rim_mm: float = 5.0, bore_mm: float | None = None,
+             hex_mm: float | None = None, profile_shift: float = 0.0,
+             helix_angle_deg: float = 0.0, herringbone: bool = False, left_handed: bool = False,
+             label: str | None = None, body: str | None = None) -> str:
+    """Ruota dentata a evolvente con la ruota di Part Design (nessun addon esterno), in
+    un Body VUOTO (create_body prima), centrata sull'origine del Body, asse Z, da z=0 a
+    thickness_mm. Riporta diametri primitivo (m*z), di testa e di piede misurati.
+    internal=true: corona a dentatura interna con anello di rim_mm. bore_mm: foro tondo;
+    hex_mm: foro esagonale (misura sui piatti). profile_shift: per il gioco, negativo
+    sulle ruote esterne e positivo sulle corone (stesso valore assoluto: gioco
+    = 2|x| m tan(alfa) per ruota). helix_angle_deg: denti elicoidali; herringbone=true:
+    spina di pesce (si autocentra, adatta alla stampa in un pezzo). Ruote esterne che
+    ingranano: versi opposti (left_handed); ruota e corona interna: stesso verso.
+    Avviso di sottotaglio se i denti sono pochi (a 25 gradi il limite e' circa 14).
+    Corone e spine di pesce richiedono decine di secondi: se la risposta e' running usa
+    status."""
+    return _out(_call("add_gear", teeth, module, thickness_mm, pressure_angle_deg, internal,
+                      rim_mm, bore_mm, hex_mm, profile_shift, helix_angle_deg, herringbone,
+                      left_handed, label, body))
+
+
+@mcp.tool()
+def gear_pair(gear1: str, gear2: str, angle_deg: float = 0.0, place: bool = True) -> str:
+    """Ingranamento di due ruote di add_gear (Body, o Link in un assieme).
+    place=true: porta gear2 all'interasse (m(z1+z2)/2, con corona m(z2-z1)/2) nella
+    direzione angle_deg dal centro di gear1 al centro di gear2 e la ruota al centro del
+    gioco (la fase e' cercata per misura sulle sezioni). place=false: verifica le
+    posizioni attuali; per i Link degli assiemi riporta rotate_hint (vincolo e
+    posizione per drive_joint). Riporta ratio (z2/z1), speed_ratio, backlash_mm (gioco
+    sul primitivo), flank_clearance_mm (distanza minima tra i fianchi) e interferenze
+    del solido. Con corone e spine di pesce richiede decine di secondi (status)."""
+    return _out(_call("gear_pair", gear1, gear2, angle_deg, place))
+
+
+@mcp.tool()
+def couple_joints(driven: str, driver: str, ratio: float | None = None, remove: bool = False,
+                  assembly: str | None = None) -> str:
+    """Accoppia due vincoli dell'assieme (ingranaggi, cinghie, catene): drive_joint su
+    driver muove anche driven con driven = ratio x driver (posizioni dei vincoli),
+    anche a catena. ratio=None: calcolato dalle ruote di add_gear dei due vincoli
+    Revolute, con il segno giusto per assi e versi. Il rapporto e' applicato da
+    ClaudeCAD: il solutore di FreeCAD 1.1.3 non accoppia i vincoli meccanici.
+    Prima metti le ruote in fase (gear_pair place=false -> rotate_hint)."""
+    return _out(_call("couple_joints", driven, driver, ratio, remove, assembly))
 
 
 def main():

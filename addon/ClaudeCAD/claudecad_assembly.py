@@ -713,7 +713,9 @@ def drive_joint(joint, value=None, start=None, end=None, steps=12, motion=None, 
     doc = asm.Document
     pos0 = _joint_position(j)[kind]
     base = {p.Name: p.Placement for p in _parts(asm)}
-    pairs = _pairs(asm, parts)
+    chain = _coupled_chain(asm, j, parts)
+    groups = [parts] + [c["parts"] for c in chain]
+    pairs = _pairs_groups(asm, groups)
     baseline = {(c["part_a"], c["part_b"]) for c in _collisions(pairs)}
 
     def go(target):
@@ -721,9 +723,16 @@ def drive_joint(joint, value=None, start=None, end=None, steps=12, motion=None, 
         for p in _parts(asm):  # si riparte sempre dalla posizione iniziale: niente derive
             p.Placement = base[p.Name]
         _apply_delta(j, kind, parts, sign, delta, base)
+        for c in chain:  # vincoli accoppiati (couple_joints): stesso istante, rapporto fisso
+            _apply_delta(c["joint"], c["kind"], c["parts"], c["sign"], delta * c["factor"], base)
         code = _solve(asm)
         got = _joint_position(j)[kind]
         err = abs(_ang_diff(got, target)) if kind == "angle" else abs(got - target)
+        for c in chain:
+            want = c["pos0"] + delta * c["factor"]
+            have = _joint_position(c["joint"])[c["kind"]]
+            e = abs(_ang_diff(have, want)) if c["kind"] == "angle" else abs(have - want)
+            err = max(err, e)
         return code, got, err
 
     def run(doc_):
@@ -734,6 +743,8 @@ def drive_joint(joint, value=None, start=None, end=None, steps=12, motion=None, 
             col = _collisions(pairs, baseline)
             row = {"target": o._r(t), "position": got, "reached": err <= POS_TOL[kind] and not viol,
                    "collisions": col}
+            if chain:
+                row["coupled"] = {c["joint"].Label: _joint_position(c["joint"])[c["kind"]] for c in chain}
             if viol:
                 row["violated"] = viol
             if clearance and not col:
@@ -773,6 +784,9 @@ def drive_joint(joint, value=None, start=None, end=None, steps=12, motion=None, 
         if sweep:
             free_to = first.get("contact_at", last_free) if first else targets[-1]
             res["free_range"] = None if (first and last_free is None) else [o._r(targets[0]), o._r(free_to)]
+        if chain:
+            res["coupled_joints"] = [{"joint": c["joint"].Label, "ratio": o._r(c["factor"]),
+                                      "moving_parts": [p.Label for p in c["parts"]]} for c in chain]
         if loop:
             res["warning"] = ("catena chiusa: i due lati del vincolo sono collegati anche da altri "
                               "vincoli; la posizione raggiunta dipende dal solutore (vedi reached)")
@@ -849,6 +863,164 @@ def set_joint_limits(joint, min=None, max=None, motion=None, assembly=None):
                               "portala dentro con drive_joint")
         return res
     return o._transaction(f"limiti {j.Label}", op)
+
+
+# ---------------------------------------------------------------- vincoli accoppiati (0.11.0)
+#
+# Il solutore di FreeCAD 1.1.3 non accoppia i vincoli meccanici (Gears, Belt...): il
+# rapporto e' applicato da drive_joint. Sul vincolo condotto restano due proprieta'
+# (salvate nel file): ClaudeCADCoupledTo (vincolo motore) e ClaudeCADRatio (posizioni
+# del condotto per unita' di posizione del motore).
+
+def _coupled(asm, driver):
+    out = []
+    for k in _joints(asm):
+        link = getattr(k, "ClaudeCADCoupledTo", None)
+        if link is not None and link.Name == driver.Name and abs(getattr(k, "ClaudeCADRatio", 0.0)) > 0:
+            out.append((k, float(k.ClaudeCADRatio)))
+    return out
+
+
+def _coupled_chain(asm, j, driver_parts):
+    """Vincoli accoppiati a j, anche a catena (j -> k -> l), con il fattore complessivo."""
+    chain, todo, seen = [], [(j, 1.0)], {j.Name}
+    used = {p.Name for p in driver_parts}
+    while todo:
+        cur, fac = todo.pop(0)
+        for k, ratio in _coupled(asm, cur):
+            if k.Name in seen:
+                continue
+            seen.add(k.Name)
+            kinds = DRIVABLE.get(k.JointType)
+            if not kinds:
+                continue
+            parts, sign, _ = _moving_side(asm, k)
+            overlap = used & {p.Name for p in parts}
+            if overlap:
+                raise ValueError(f"{k.Label} e' accoppiato a {cur.Label} ma muove pezzi gia' mossi "
+                                 f"({', '.join(sorted(overlap))}): rivedi gli accoppiamenti")
+            used |= {p.Name for p in parts}
+            chain.append({"joint": k, "kind": kinds[-1] if k.JointType == "Cylindrical" else kinds[0],
+                          "parts": parts, "sign": sign, "factor": fac * ratio,
+                          "pos0": _joint_position(k)[kinds[-1] if k.JointType == "Cylindrical" else kinds[0]]})
+            todo.append((k, fac * ratio))
+    return chain
+
+
+def _pairs_groups(asm, groups):
+    """Coppie da controllare: ogni pezzo che si muove con tutti i pezzi fuori dal suo gruppo."""
+    out, seen = [], set()
+    for g in groups:
+        names = {p.Name for p in g}
+        for a in g:
+            if a.Shape.isNull():
+                continue
+            for b in _parts(asm):
+                if b.Name in names or b.Shape.isNull():
+                    continue
+                key = tuple(sorted((a.Name, b.Name)))
+                if key not in seen:
+                    seen.add(key)
+                    out.append((a, b))
+    return out
+
+
+def _rotation_rate(j, part):
+    """Variazione della posizione angolare di j quando part ruota di +1 grado attorno a
+    +Z globale (sul proprio asse). Misurata, non dedotta dalle convenzioni."""
+    pos0 = _joint_position(j)["angle"]
+    pl = part.Placement
+    try:
+        part.Placement = App.Placement(App.Vector(0, 0, 0), App.Rotation(App.Vector(0, 0, 1), 1.0),
+                                       pl.Base).multiply(pl)
+        pos1 = _joint_position(j)["angle"]
+    finally:
+        part.Placement = pl
+    return _ang_diff(pos1, pos0)
+
+
+def _gear_of(asm, j):
+    """(Link, dati della ruota) del pezzo di j che porta una ruota creata con add_gear."""
+    import claudecad_gears as cg
+    for p in _joint_parts(j):
+        if p is not None and p.TypeId == "App::Link" and p.LinkedObject is not None:
+            gi = cg.gear_info(p.LinkedObject)
+            if gi:
+                return p, gi
+    return None, None
+
+
+def couple_joints(driven, driver, ratio=None, remove=False, assembly=None):
+    """Accoppia il vincolo driven al vincolo driver: drive_joint su driver muove anche
+    driven, con driven = ratio x driver (posizioni dei vincoli). ratio=None: calcolato
+    dalle ruote dentate (add_gear) dei due vincoli Revolute: -z1/z2 tra ruote esterne,
+    +z1/z2 con una corona interna, con il segno corretto per gli assi e i versi dei
+    vincoli. remove=True toglie l'accoppiamento."""
+    asm = _assembly(assembly)
+    jd, jm = _joint(asm, driven), _joint(asm, driver)
+    if jd.Name == jm.Name:
+        raise ValueError("un vincolo non si accoppia con se' stesso")
+    for k in (jd, jm):
+        if k.JointType not in DRIVABLE:
+            raise ValueError(f"{k.Label} e' di tipo {k.JointType}: si accoppiano solo {', '.join(DRIVABLE)}")
+    info = {}
+    if not remove:
+        if ratio is None:
+            if jd.JointType != "Revolute" or jm.JointType != "Revolute":
+                raise ValueError("rapporto automatico solo tra vincoli Revolute di ruote dentate: indica ratio")
+            lm, gm = _gear_of(asm, jm)
+            ld, gd = _gear_of(asm, jd)
+            if gm is None or gd is None:
+                raise ValueError("rapporto automatico: entrambi i vincoli devono portare una ruota creata con "
+                                 "add_gear; altrimenti indica ratio")
+            internal = gm["internal"] or gd["internal"]
+            phys = (1.0 if internal else -1.0) * gm["teeth"] / gd["teeth"]
+            sm, sd = _rotation_rate(jm, lm), _rotation_rate(jd, ld)
+            if abs(sm) < 0.5 or abs(sd) < 0.5:
+                raise ValueError("gli assi dei vincoli non sono quelli delle ruote (asse Z): indica ratio")
+            ratio = phys * sd / sm
+            info = {"gear_driver": lm.Label, "gear_driven": ld.Label, "physical_ratio": o._r(phys)}
+        ratio = float(ratio)
+        if ratio == 0:
+            raise ValueError("ratio non puo' essere 0 (per togliere l'accoppiamento usa remove=true)")
+        # niente cicli: driver non deve dipendere gia' da driven
+        cur, seen = jm, set()
+        while cur is not None and cur.Name not in seen:
+            seen.add(cur.Name)
+            if cur.Name == jd.Name:
+                raise ValueError(f"{jm.Label} dipende gia' da {jd.Label}: accoppiamento circolare")
+            cur = getattr(cur, "ClaudeCADCoupledTo", None)
+
+    def op(doc):
+        if not hasattr(jd, "ClaudeCADCoupledTo"):
+            jd.addProperty("App::PropertyLink", "ClaudeCADCoupledTo", "ClaudeCAD", "Vincolo motore")
+            jd.addProperty("App::PropertyFloat", "ClaudeCADRatio", "ClaudeCAD", "Rapporto delle posizioni")
+        if remove:
+            jd.ClaudeCADCoupledTo = None
+            jd.ClaudeCADRatio = 0.0
+            return {"ok": True, "joint": jd.Label, "removed": True}
+        jd.ClaudeCADCoupledTo = jm
+        jd.ClaudeCADRatio = ratio
+        return dict({"ok": True, "joint": jd.Label, "driver": jm.Label, "ratio": o._r(ratio),
+                     "note": "rapporto applicato da drive_joint; il solutore di FreeCAD non lo impone"}, **info)
+    return o._transaction(f"accoppia {jd.Label} a {jm.Label}", op)
+
+
+def rotation_hint(link, rotate_deg):
+    """Per una ruota in un assieme: vincolo Revolute che la ruota sul proprio asse e
+    posizione del vincolo che la porta a ruotare di rotate_deg."""
+    asm = next((a for a in link.InList if a.TypeId == "Assembly::AssemblyObject"), None)
+    if asm is None:
+        return None
+    for j in _joints(asm):
+        if j.JointType != "Revolute" or link not in _joint_parts(j):
+            continue
+        rate = _rotation_rate(j, link)
+        if abs(rate) < 0.5:
+            continue
+        pos = _joint_position(j)["angle"]
+        return {"joint": j.Label, "position": pos, "target": o._r(pos + rotate_deg * rate)}
+    return None
 
 
 def _eval_expr(doc, expr):

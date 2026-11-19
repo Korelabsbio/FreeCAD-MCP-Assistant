@@ -57,6 +57,13 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   usa drive_joint con value. I limiti di corsa si impostano con
   set_joint_limits. La tavola d'assieme (create_assembly_drawing) si fa
   solo su richiesta; dopo, controlla pallini e distinta con lo screenshot.
+- Ruote dentate: una ruota per Body vuoto con add_gear, poi gear_pair per
+  posizionarle e verificarle. Nel piano indica modulo, denti, angolo di
+  pressione, spessore, spostamento di profilo e verso d'elica. Riporta
+  gioco e distanza minima tra i fianchi; per pezzi stampati in un pezzo
+  solo serve almeno 0,2 mm tra i fianchi. Negli assiemi metti le ruote in
+  fase (rotate_hint), accoppia i vincoli con couple_joints e verifica il
+  movimento con drive_joint su un intervallo.
 - Messe in tavola: proiezione europea (First angle) salvo richiesta diversa;
   cartiglio compilato (titolo, materiale, numero disegno: chiedili se mancano).
   Dopo le quote controlla drawing_layout e fai screenshot con view="page";

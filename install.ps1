@@ -96,6 +96,17 @@ if (-not $FreeCADCmd) {
     $FreeCADCmd = if ($pref) { $pref } else { $cands | Select-Object -First 1 }
 }
 if (-not $FreeCADCmd -or -not (Test-Path $FreeCADCmd)) {
+    # diagnostica: cosa e' stato controllato e cosa c'era
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA "Programs"))) {
+        if (-not $root) { continue }
+        if (-not (Test-Path $root)) { Info "cercato in $root (cartella inesistente)"; continue }
+        $dirs = @(Get-ChildItem -Path $root -Directory -Filter "FreeCAD*" -ErrorAction SilentlyContinue)
+        if ($dirs.Count -eq 0) { Info "cercato in ${root}: nessuna cartella FreeCAD*" }
+        foreach ($d in $dirs) {
+            $p = Join-Path $d.FullName "bin\FreeCADCmd.exe"
+            Info "cercato $p -> $(Test-Path $p)"
+        }
+    }
     Fail "FreeCADCmd.exe non trovato: indicane il percorso con -FreeCADCmd 'C:\...\bin\FreeCADCmd.exe'"
 }
 $probe = Join-Path $env:TEMP "claudecad_probe.py"

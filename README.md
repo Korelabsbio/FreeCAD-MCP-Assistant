@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.10.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.11.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
 nella vista frontale). 0.8.0 (fasi del piano e registro delle operazioni) verificata con i test
@@ -27,7 +27,7 @@ automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nu
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (78)
+## Strumenti (81)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -48,6 +48,7 @@ automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nu
 | Robustezza | `status`, `reload_addon` |
 | Albero | `rename_object`, `set_visibility` |
 | Assiemi | `create_assembly`, `add_part`, `ground_part`, `add_joint`, `solve_assembly`, `get_assembly`, `bill_of_materials`, `drive_joint`, `set_joint_limits`, `create_assembly_drawing` |
+| Ruote dentate | `add_gear`, `gear_pair`, `couple_joints` |
 
 Ogni operazione che modifica il documento è una transazione: un solo
 *Undo* la annulla per intero.
@@ -137,6 +138,44 @@ Con le animazioni di navigazione attive (default di FreeCAD) `screenshot` poteva
 salvare l'immagine a metà della rotazione: una vista «dall'alto» inclinata, osservata
 dopo una vista isometrica. Ora le animazioni sono sospese durante il cambio di vista.
 
+## Ruote dentate (0.11.0)
+
+Usa la ruota dentata a evolvente **inclusa in Part Design** (`InvoluteGearFeature.py`):
+nessun addon esterno. Verificato su FreeCAD 1.1.3:
+
+- **`add_gear`**: una ruota per Body vuoto, centrata sull'origine, asse Z. Dentatura
+  esterna o interna (corona con anello `rim_mm`), foro tondo o esagonale, spostamento
+  di profilo (`ProfileShiftCoefficient`), denti elicoidali o a **spina di pesce**. La spina
+  di pesce sono due `AdditiveHelix` (o `SubtractiveHelix` per la corona) del profilo
+  della ruota, da metà altezza con versi opposti: solido unico e valido, volume uguale
+  alla ruota dritta. L'elica destra di FreeCAD ruota il profilo in senso antiorario
+  salendo. Diametri misurati sul profilo; avviso di sottotaglio sotto
+  2(1−x)/sin²α denti.
+- **`gear_pair`**: interasse m(z1+z2)/2 (corona: m(z2−z1)/2) e **fase cercata per misura**:
+  sezioni 2D della ruota alla quota inferiore, rotazione di gear2 su un passo a 60
+  posizioni più bisezione dei bordi dell'intervallo senza sovrapposizione; la ruota
+  va al centro dell'intervallo. L'ampiezza dell'intervallo è il gioco (`backlash_mm`
+  sul primitivo); `flank_clearance_mm` è la distanza minima tra i fianchi; poi il
+  controllo del solido 3D. Il gioco misurato coincide con quello teorico
+  2·|x|·m·tan α per ruota (test). Con le corone il calcolo è limitato alla zona di
+  contatto. Controlli: stesso modulo e angolo di pressione, versi d'elica (esterne
+  opposti, interne uguali), corona con almeno 8 denti più della ruota.
+- **`couple_joints`**: il solutore di FreeCAD non accoppia i vincoli meccanici (0.10.0),
+  quindi il rapporto lo applica `drive_joint`, anche a catena. Il rapporto automatico
+  (−z1/z2, con corona +z1/z2) è convertito nelle posizioni dei vincoli **per misura**:
+  si ruota la ruota di 1° e si legge come cambia la posizione del vincolo. Test: con il
+  rapporto giusto la corsa non ha collisioni tra i denti, con il segno sbagliato sì.
+  Le proprietà `ClaudeCADCoupledTo` e `ClaudeCADRatio` del vincolo condotto si salvano
+  nel file.
+- Non gestite: ruote coniche, viti senza fine, cremagliere (Part Design non le
+  genera).
+
+Planetario a spina di pesce di prova (m 1,5; solare e satelliti 18 denti, corona 54; 25°;
+x = −0,2 / +0,2; elica 30°; alto 12 mm; Ø 94,8 mm): satelliti montabili senza ritocchi
+(condizione (zs+zc)/3 intera), gioco 0,56 mm, 0,25 mm tra i fianchi nella sezione e
+0,224 mm nel solido; ruotando il solare con la cinematica del planetario il gioco
+resta costante e non ci sono compenetrazioni.
+
 ## Assiemi: movimento, limiti, tavola d'assieme (0.10.0)
 
 Comportamenti verificati su FreeCAD 1.1.3 per Linux (i test accettano solo ciò che è
@@ -158,7 +197,7 @@ stato misurato; su Windows il solutore si è già comportato in modo diverso, ve
   (`EnableAngleMin`, `AngleMax`, `LengthMin`…), anche collegati ai parametri.
   `asm.solve()` **non li applica** (con limite 60° una posizione a 100° è accettata con
   codice 0): li fa rispettare `drive_joint`, e `get_assembly` segnala `outside_limits`.
-- **Vincoli meccanici non esposti**: con un vincolo Gears tra due ruote rotoidali,
+- **Vincoli meccanici di FreeCAD non esposti** (dalla 0.11.0 c'è `couple_joints`): con un vincolo Gears tra due ruote rotoidali,
   ruotando la prima e risolvendo la seconda resta ferma; l'API di simulazione non è
   importabile senza interfaccia grafica. Rimandati alla fase degli ingranaggi.
 - **`create_assembly_drawing`**: tavola con i pezzi dell'assieme come sorgente delle
@@ -530,8 +569,8 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`360/360 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate, 20 testo,
-21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi, 32 movimento e tavola d'assieme).
+`392/392 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate, 20 testo,
+21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi, 32 movimento e tavola d'assieme, 32 ruote dentate).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server
 sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga

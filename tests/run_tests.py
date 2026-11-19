@@ -1041,6 +1041,145 @@ def run_assembly_100():
                  "ValueError")
 
 
+def run_gears_110():
+    print("\n--- Ruote dentate e vincoli accoppiati (0.11.0)")
+    import math
+    import claudecad_assembly as ca
+    o.new_document("GR")
+    doc = App.ActiveDocument
+    a = o.create_body("Pignone")["body"]
+    r = o.add_gear(12, 1.0, 3, 20, bore_mm=4, body=a)
+    g = r["gear"]
+    check("ruota z=12 m=1: diametri primitivo, di testa e di piede", r["ok"] and g["pitch_diameter_mm"] == 12
+          and near(g["tip_diameter_mm"], 14, 0.01) and near(g["root_diameter_mm"], 9.5, 0.01), g)
+    check("pignone da 12 denti a 20 gradi: avviso di sottotaglio", "sottotaglio" in r.get("warning", ""), r)
+    b = o.create_body("Ruota")["body"]
+    r = o.add_gear(24, 1.0, 3, 20, profile_shift=-0.2, hex_mm=5, body=b)
+    check("ruota z=24 con spostamento -0,2 e foro esagonale: testa ridotta di 2 x 0,2 m",
+          r["ok"] and near(r["gear"]["tip_diameter_mm"], 25.6, 0.01) and "warning" not in r, r["gear"])
+    expect_error("ruota in un Body che ha gia' un solido", lambda: o.add_gear(20, 1, 3, body=a), "ValueError")
+    expect_error("foro piu' grande del piede dei denti", lambda: o.add_gear(12, 1, 3, bore_mm=9,
+                 body=o.create_body("X")["body"]), "ValueError")
+    r = o.gear_pair(a, b, 0)
+    check("gear_pair: interasse 18, rapporto 2, nessuna compenetrazione",
+          r["ok"] and r["center_distance_mm"] == 18 and r["ratio"] == 2 and r["speed_ratio"] == -0.5
+          and not r["interference"]["interfere"], r)
+    # gioco teorico: 2 x |x| x m x tan(alfa) per la sola ruota con spostamento
+    exp = 2 * 0.2 * 1.0 * math.tan(math.radians(20))
+    check("gioco misurato uguale a quello teorico (0,146 mm)", near(r["backlash_mm"], exp, 0.01)
+          and r["flank_clearance_mm"] > 0.05, (r["backlash_mm"], exp))
+    B = doc.getObject(b)
+    check("seconda ruota posizionata all'interasse", near(B.Placement.Base.x, 18, 1e-6) and near(B.Placement.Base.y, 0, 1e-6))
+    v = o.gear_pair(a, b, place=False)
+    check("verifica senza spostare: ingrananti", v["ok"] and v["meshed"], v)
+    B.Placement = App.Placement(B.Placement.Base, App.Rotation(App.Vector(0, 0, 1),
+                                B.Placement.Rotation.toEuler()[0] + 7.5))
+    v = o.gear_pair(a, b, place=False)
+    check("ruota sfasata di mezzo passo: non ingrana, rotazione consigliata",
+          not v["meshed"] and v["interference"]["interfere"] and abs(v["rotate_gear2_by_deg"]) > 5, v)
+    o.undo(1) if False else None
+    B.Placement = App.Placement(App.Vector(30, 0, 0), App.Rotation())
+    v = o.gear_pair(a, b, place=False)
+    check("interasse sbagliato segnalato", v["ok"] is False and v["required_center_distance_mm"] == 18, v)
+    c = o.create_body("Modulo2")["body"]
+    o.add_gear(20, 2.0, 3, body=c)
+    expect_error("moduli diversi", lambda: o.gear_pair(a, c), "ValueError")
+    gi = [x for x in o.get_state()["bodies"] if x["name"] == a][0].get("gear")
+    check("get_state: dati della ruota", gi and gi["teeth"] == 12 and gi["module"] == 1.0, gi)
+
+    # corona interna
+    o.new_document("GI")
+    doc = App.ActiveDocument
+    p = o.create_body("Satellite")["body"]
+    o.add_gear(16, 1.0, 3, 25, profile_shift=-0.2, body=p)
+    ring = o.create_body("Corona")["body"]
+    r = o.add_gear(40, 1.0, 3, 25, internal=True, rim_mm=3, profile_shift=0.2, body=ring)
+    check("corona interna z=40: diametro esterno = piede + 2 x anello", r["ok"]
+          and near(r["gear"]["outer_diameter_mm"], r["gear"]["root_diameter_mm"] + 6, 0.01), r["gear"])
+    r = o.gear_pair(p, ring, 0)
+    check("corona interna: interasse 12, stesso verso di rotazione, nessuna compenetrazione",
+          r["ok"] and r["center_distance_mm"] == 12 and r["speed_ratio"] > 0
+          and near(doc.getObject(ring).Placement.Base.x, 12, 1e-6), r)
+    small = o.create_body("Troppo")["body"]
+    o.add_gear(36, 1.0, 3, body=small)
+    expect_error("corona e ruota con meno di 8 denti di differenza", lambda: o.gear_pair(small, ring), "ValueError")
+
+    # spina di pesce
+    o.new_document("GH")
+    doc = App.ActiveDocument
+    h1 = o.create_body("H1")["body"]
+    r = o.add_gear(16, 1.0, 4, 25, profile_shift=-0.2, helix_angle_deg=30, herringbone=True, body=h1)
+    vol = r["volume_mm3"]
+    check("spina di pesce: solido unico valido, due eliche", r["ok"] and r["gear"]["herringbone"]
+          and r["gear"]["hand"] == "right" and near(r["gear"]["helix_angle_deg"], 30, 0.01)
+          and len(doc.getObject(h1).Shape.Solids) == 1, r)
+    flat = o.create_body("Piatta")["body"]
+    rf = o.add_gear(16, 1.0, 4, 25, profile_shift=-0.2, body=flat)
+    check("spina di pesce: stesso volume della ruota dritta", near(vol, rf["volume_mm3"], 1e-3), (vol, rf["volume_mm3"]))
+    h2 = o.create_body("H2")["body"]
+    o.add_gear(16, 1.0, 4, 25, profile_shift=-0.2, helix_angle_deg=30, herringbone=True, body=h2)
+    expect_error("ruote esterne con lo stesso verso d'elica", lambda: o.gear_pair(h1, h2), "ValueError")
+    expect_error("spina di pesce con ruota dritta", lambda: o.gear_pair(h1, flat), "ValueError")
+    h3 = o.create_body("H3")["body"]
+    o.add_gear(16, 1.0, 4, 25, profile_shift=-0.2, helix_angle_deg=30, herringbone=True, left_handed=True, body=h3)
+    r = o.gear_pair(h1, h3, 0)
+    check("spina di pesce con versi opposti: ingrana senza compenetrazione nel solido",
+          r["ok"] and not r["interference"]["interfere"] and r["interference"]["min_distance_mm"] > 0.05, r)
+    expect_error("herringbone senza angolo d'elica", lambda: o.add_gear(16, 1, 4, herringbone=True,
+                 body=o.create_body("H4")["body"]), "ValueError")
+
+    # assieme: due ruote su una base, accoppiamento e corsa
+    o.new_document("GA")
+    doc = App.ActiveDocument
+    base = o.create_body("Base")["body"]
+    sk = o.create_sketch(base, "XY_Plane")["sketch"]
+    rect(sk, -10, -10, 38, 20)
+    o.add_geometry(sk, [{"type": "circle", "center": [0, 0], "r": 2}, {"type": "circle", "center": [18, 0], "r": 2}])
+    o.pad(sk, 3, False, False, "Piastra")
+    s = o.create_body("Pignone")["body"]
+    o.add_gear(12, 1.0, 3, 20, profile_shift=-0.2, bore_mm=4, body=s)
+    w = o.create_body("Ruota")["body"]
+    o.add_gear(24, 1.0, 3, 20, profile_shift=-0.2, bore_mm=4, body=w)
+    o.create_assembly("Riduttore")
+    o.add_part(base)
+    ls, lw = o.add_part(s)["part"], o.add_part(w)["part"]
+    o.ground_part("Base_1")
+    holes = sorted(o.find_edges({"type": "circle", "radius": 2, "z": 3}, base)["edges"], key=lambda e: e["center"][0])
+    bs = o.find_edges({"type": "circle", "radius": 2, "z": 0}, s)["edges"][0]["name"]
+    bw = o.find_edges({"type": "circle", "radius": 2, "z": 0}, w)["edges"][0]["name"]
+    js = o.add_joint("Revolute", "Base_1", holes[0]["name"], "Pignone_1", bs, skip_dry_run=True)["joint"]
+    jw = o.add_joint("Revolute", "Base_1", holes[1]["name"], "Ruota_1", bw, skip_dry_run=True)["joint"]
+    expect_error("gear_pair place=true su un pezzo dell'assieme", lambda: o.gear_pair(ls, lw, 0), "ValueError")
+    v = o.gear_pair(ls, lw, place=False)
+    hint = v.get("rotate_hint")
+    if not v["meshed"]:
+        check("assieme: ruote sfasate, vincolo e posizione per metterle in fase", hint and hint["joint"], v)
+        o.drive_joint(hint["joint"], hint["target"])
+    v = o.gear_pair(ls, lw, place=False)
+    check("assieme: ruote in fase dopo drive_joint", v["meshed"] and not v["interference"]["interfere"], v)
+    r = o.couple_joints(jw, js)
+    check("couple_joints: rapporto automatico di modulo 0,5", r["ok"] and near(abs(r["ratio"]), 0.5, 1e-6)
+          and r["physical_ratio"] == -0.5, r)
+    W = doc.getObject(lw)
+    w0 = W.Placement.Rotation.toEuler()[0]
+    r = o.drive_joint(js, None, 0, 60, 6)
+    check("corsa del pignone con la ruota accoppiata: nessuna collisione tra i denti",
+          r["ok"] and "first_collision" not in r and r["coupled_joints"][0]["joint"] == doc.getObject(jw).Label
+          and r["restored"], r.get("first_collision") or r)
+    turns = [row["coupled"][doc.getObject(jw).Label] for row in r["positions"]]
+    check("la ruota condotta gira a meta' velocita'", near(abs(turns[-1] - turns[0]), 30, 0.05), turns)
+    check("dopo la prova la ruota e' tornata alla posizione iniziale",
+          near(W.Placement.Rotation.toEuler()[0], w0, 1e-6))
+    o.couple_joints(jw, js, 0.5 * (1 if r["coupled_joints"][0]["ratio"] < 0 else -1))
+    r = o.drive_joint(js, None, 0, 30, 6)
+    check("rapporto con il segno sbagliato: collisione tra i denti trovata",
+          "first_collision" in r and r["first_collision"]["collisions"], r.get("first_collision"))
+    o.couple_joints(jw, js, remove=True)
+    expect_error("accoppiamento circolare", lambda: (o.couple_joints(jw, js), o.couple_joints(js, jw)), "ValueError")
+    expect_error("rapporto automatico senza ruote", lambda: o.couple_joints(js, o.add_joint(
+        "Fixed", "Base_1", holes[0]["name"], "Pignone_1", bs, skip_dry_run=True)["joint"]), "ValueError")
+
+
 def ring(body, ro, ri, h, label):
     s = o.create_sketch(body, "XY_Plane")["sketch"]
     o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": ro},
@@ -1824,6 +1963,7 @@ try:
     run_limits_063()
     run_assembly_070()
     run_assembly_100()
+    run_gears_110()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

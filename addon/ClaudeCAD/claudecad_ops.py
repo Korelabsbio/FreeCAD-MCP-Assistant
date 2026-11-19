@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 
 EXPORTED = [
     "version",
@@ -94,6 +94,9 @@ EXPORTED = [
     "drive_joint",
     "set_joint_limits",
     "create_assembly_drawing",
+    "add_gear",
+    "gear_pair",
+    "couple_joints",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -581,6 +584,13 @@ def get_state():
     for binfo in bodies:
         pl = doc.getObject(binfo["name"]).Placement
         binfo["placement"] = _placement_info(pl)
+        try:
+            import claudecad_gears
+            gi = claudecad_gears.gear_info(doc.getObject(binfo["name"]))
+            if gi:
+                binfo["gear"] = gi
+        except Exception:
+            pass
     state = {"ok": True, "document": doc.Name, "file": doc.FileName or None,
              "documents": _documents_brief(),
              "workspace_root": _workspace_root(), "bodies": bodies,
@@ -2895,10 +2905,16 @@ def set_visibility(objects, visible):
 # (che cambierebbe solo riavviando FreeCAD): lo ricarica ops quando e' ricaricato.
 import sys as _sys  # noqa: E402
 
+if "claudecad_gears" in _sys.modules:
+    import importlib as _importlib
+    _importlib.reload(_sys.modules["claudecad_gears"])
+
+from claudecad_gears import add_gear, gear_pair  # noqa: E402,F401
+
 if "claudecad_assembly" in _sys.modules:
     import importlib as _importlib
     _importlib.reload(_sys.modules["claudecad_assembly"])
 
 from claudecad_assembly import (  # noqa: E402,F401
-    add_joint, add_part, bill_of_materials, create_assembly, drive_joint, get_assembly,
-    ground_part, set_joint_limits, solve_assembly)
+    add_joint, add_part, bill_of_materials, couple_joints, create_assembly, drive_joint,
+    get_assembly, ground_part, set_joint_limits, solve_assembly)
