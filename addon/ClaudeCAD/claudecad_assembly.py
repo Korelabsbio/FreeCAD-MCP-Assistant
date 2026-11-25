@@ -1023,6 +1023,107 @@ def rotation_hint(link, rotate_deg):
     return None
 
 
+# ---------------------------------------------------------------- cancellazione (0.11.1)
+
+def _any_joint(asm, name):
+    """Vincolo o fissaggio (GroundedJoint) per nome o etichetta."""
+    for j in _joint_group(asm).Group:
+        if name in (j.Name, j.Label):
+            return j
+    raise ValueError(f"'{name}' non e' un vincolo dell'assieme {asm.Label}: "
+                     f"{', '.join(j.Label for j in _joint_group(asm).Group) or 'nessun vincolo'}")
+
+
+def _joint_info(j):
+    if hasattr(j, "ObjectToGround"):
+        return {"joint": j.Name, "label": j.Label, "type": "Grounded",
+                "part": j.ObjectToGround.Label if j.ObjectToGround is not None else None}
+    a, b = _joint_parts(j)
+    return {"joint": j.Name, "label": j.Label, "type": j.JointType,
+            "parts": [x.Label for x in (a, b) if x is not None]}
+
+
+def _remove_joints(doc, asm, joints):
+    names = {j.Name for j in joints}
+    uncoupled = []
+    for k in _joints(asm):  # accoppiamenti che usavano i vincoli eliminati
+        link = getattr(k, "ClaudeCADCoupledTo", None)
+        if k.Name not in names and link is not None and link.Name in names:
+            k.ClaudeCADCoupledTo = None
+            k.ClaudeCADRatio = 0.0
+            uncoupled.append(k.Label)
+    for j in joints:
+        doc.removeObject(j.Name)
+    return uncoupled
+
+
+def delete_joints(joints, assembly=None):
+    """Elimina vincoli dell'assieme, compresi i fissaggi (Grounded). Toglie gli
+    accoppiamenti di couple_joints che li usavano, risolve di nuovo e riporta i pezzi
+    rimasti liberi."""
+    asm = _assembly(assembly)
+    if isinstance(joints, str):
+        joints = [joints]
+    js = [_any_joint(asm, n) for n in joints]
+    if not js:
+        raise ValueError("indica i vincoli da eliminare")
+    info = [_joint_info(j) for j in js]
+
+    def op(doc):
+        uncoupled = _remove_joints(doc, asm, js)
+        doc.recompute()
+        code = _solve(asm) if _joints(asm) else 0
+        rep = _report(asm, code)
+        res = {"ok": True, "deleted": info, "not_connected_to_ground": rep.get("not_connected_to_ground", []),
+               "violated": rep.get("violated", [])}
+        if uncoupled:
+            res["uncoupled"] = uncoupled
+        if not _grounded(asm):
+            res["warning"] = "nessun pezzo e' piu' fisso: usa ground_part prima di risolvere"
+        return res
+    return o._transaction("elimina vincoli " + ", ".join(i["label"] for i in info), op)
+
+
+def remove_part(part, with_joints=False, assembly=None):
+    """Toglie un pezzo (Link) dall'assieme. Se ha vincoli li elenca e rifiuta, salvo
+    with_joints=True (eliminati anche quelli). Il Body resta nel documento e torna
+    visibile se nessun altro pezzo lo usa."""
+    asm = _assembly(assembly)
+    p = _part(asm, part)
+    used = []
+    for j in _joint_group(asm).Group:
+        if hasattr(j, "ObjectToGround"):
+            if j.ObjectToGround is not None and j.ObjectToGround.Name == p.Name:
+                used.append(j)
+        elif p in _joint_parts(j):
+            used.append(j)
+    real = [j for j in used if not hasattr(j, "ObjectToGround")]
+    if real and not with_joints:
+        raise PermissionError(
+            f"{p.Label} ha vincoli: " + ", ".join(f"{j.Label} ({j.JointType})" for j in real)
+            + ". Eliminali con delete_joints o usa with_joints=true")
+    info = [_joint_info(j) for j in used]
+    body = p.LinkedObject
+
+    def op(doc):
+        uncoupled = _remove_joints(doc, asm, used)
+        doc.removeObject(p.Name)
+        shown = False
+        if body is not None and not any(x.TypeId == "App::Link" for x in body.InList):
+            body.Visibility = True
+            shown = True
+        doc.recompute()
+        code = _solve(asm) if _joints(asm) else 0
+        rep = _report(asm, code)
+        res = {"ok": True, "removed": p.Label, "body": body.Label if body is not None else None,
+               "body_shown": shown, "deleted_joints": info,
+               "not_connected_to_ground": rep.get("not_connected_to_ground", [])}
+        if uncoupled:
+            res["uncoupled"] = uncoupled
+        return res
+    return o._transaction(f"togli {p.Label} dall'assieme", op)
+
+
 def _eval_expr(doc, expr):
     """Valore numerico (mm o gradi) di un'espressione sui parametri."""
     sh = o._sheet(doc)

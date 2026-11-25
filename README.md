@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.11.0**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.11.1**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
 nella vista frontale). 0.8.0 (fasi del piano e registro delle operazioni) verificata con i test
@@ -27,7 +27,7 @@ automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nu
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (81)
+## Strumenti (84)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -49,6 +49,7 @@ automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nu
 | Albero | `rename_object`, `set_visibility` |
 | Assiemi | `create_assembly`, `add_part`, `ground_part`, `add_joint`, `solve_assembly`, `get_assembly`, `bill_of_materials`, `drive_joint`, `set_joint_limits`, `create_assembly_drawing` |
 | Ruote dentate | `add_gear`, `gear_pair`, `couple_joints` |
+| Cancellazione | `delete_objects`, `delete_joints`, `remove_part` |
 
 Ogni operazione che modifica il documento è una transazione: un solo
 *Undo* la annulla per intero.
@@ -137,6 +138,30 @@ piano d'origine o a un piano datum, e lo usa come profilo di un **Pad** (rilievo
 Con le animazioni di navigazione attive (default di FreeCAD) `screenshot` poteva
 salvare l'immagine a metà della rotazione: una vista «dall'alto» inclinata, osservata
 dopo una vista isometrica. Ora le animazioni sono sospese durante il cambio di vista.
+
+## Cancellazione di oggetti, vincoli e pezzi (0.11.1)
+
+Prima della 0.11.1 l'assistente poteva cancellare solo vincoli e geometria degli sketch,
+parametri e tavole: un vincolo d'assieme creato prima di un riavvio di FreeCAD si
+toglieva solo a mano. Verificato su FreeCAD 1.1.3:
+
+- **`delete_objects(names, with_dependents, preview)`**: feature, sketch, piani datum,
+  testi, Body interi (con origine e contenuto), assiemi interi (vincoli e Link; i Body
+  restano e tornano visibili). Una feature in mezzo alla cronologia si toglie con
+  `Body.removeObject`, che ricollega la successiva alla precedente (`BaseFeature`) e
+  sposta il Tip se serve. Le dipendenze sono i collegamenti propri degli altri oggetti
+  (profilo, appoggio, riferimenti come gli spigoli di un raccordo, espressioni,
+  sorgenti delle tavole, Link): il solo collegamento della cronologia (`BaseFeature`),
+  che FreeCAD elenca tra gli utilizzatori, non blocca. Con dipendenze rifiuta ed
+  elenca, salvo `with_dependents`. `preview=true` esegue in una transazione annullata
+  e riporta oggetti, volumi prima/dopo, errori e sketch o piani rimasti senza uso
+  (`left_unused`). Rifiuta foglio Parametri, tavole, vincoli e Link d'assieme, origine.
+  Una cancellazione che lascia errori nuovi è annullata come le altre operazioni.
+- **`delete_joints`**: vincoli e fissaggi; toglie gli accoppiamenti di `couple_joints`
+  che li usavano, risolve e riporta i pezzi liberi.
+- **`remove_part`**: toglie un Link; con vincoli rifiuta, salvo `with_joints`; il Body
+  torna visibile se nessun altro Link lo usa.
+- Regola di lavoro: anteprima e conferma esplicita prima di ogni cancellazione.
 
 ## Ruote dentate (0.11.0)
 
@@ -569,8 +594,8 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`392/392 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate, 20 testo,
-21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi, 32 movimento e tavola d'assieme, 32 ruote dentate).
+`419/419 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate, 20 testo,
+21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi, 32 movimento e tavola d'assieme, 32 ruote dentate, 27 cancellazione).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server
 sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga

@@ -78,6 +78,13 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   status prima di riprovare. Non ripetere l'operazione.
 - Tavole: dopo le quote, se arriva layout_warning, proponi drawing_layout con
   scale "same" invece di spostare le viste una per una.
+- Cancellazioni: per eliminare oggetti usa delete_objects, per i vincoli
+  d'assieme delete_joints, per i pezzi d'assieme remove_part. Prima mostra
+  l'anteprima (delete_objects con preview=true: cosa sparisce, cosa
+  dipende, volumi prima e dopo) e aspetta la mia conferma esplicita, anche
+  se la cancellazione fa parte di un piano gia' approvato. Non annullare
+  all'indietro (undo) per togliere un oggetto vecchio: porta via anche le
+  operazioni fatte dopo.
 - In caso di errore fermati, riporta l'errore e proponi la correzione;
   non riprovare a caso.
 - Rispondi in italiano, in modo conciso.

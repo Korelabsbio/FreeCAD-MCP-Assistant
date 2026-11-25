@@ -1180,6 +1180,132 @@ def run_gears_110():
         "Fixed", "Base_1", holes[0]["name"], "Pignone_1", bs, skip_dry_run=True)["joint"]), "ValueError")
 
 
+def run_delete_111():
+    print("\n--- Cancellazione di oggetti, vincoli e pezzi (0.11.1)")
+    import claudecad_assembly as ca
+    o.new_document("DL")
+    doc = App.ActiveDocument
+    b = o.create_body("Blocco")["body"]
+    B = doc.getObject(b)
+    s1 = o.create_sketch(b, "XY_Plane")["sketch"]
+    rect(s1, 0, 0, 40, 20)
+    p1 = o.pad(s1, 10, False, False, "Base")["feature"]["name"]
+    s2 = o.create_sketch(b, "XY_Plane", 10)["sketch"]
+    rect(s2, 5, 5, 10, 10)
+    p2 = o.pad(s2, 5, False, False, "Rialzo")["feature"]["name"]
+    s3 = o.create_sketch(b, "XY_Plane")["sketch"]
+    o.add_geometry(s3, [{"type": "circle", "center": [30, 10], "r": 3}])
+    pk = o.pocket(s3, None, "through_all", False, True, "Foro")["feature"]["name"]
+    v0 = volume(b)
+    expect_error("feature usata da altri: rifiutata con l'elenco", lambda: o.delete_objects([s2]), "PermissionError")
+    try:
+        o.delete_objects([s2])
+    except PermissionError as e:
+        check("il rifiuto nomina la feature che dipende", "Rialzo" in str(e), str(e))
+    undo_before = list(doc.UndoNames)
+    r = o.delete_objects([p2], preview=True)
+    check("anteprima: elenco, volume previsto, documento intatto",
+          r["preview"] and r["ok"] and [d["label"] for d in r["deleted"]] == ["Rialzo"]
+          and near(r["volumes_mm3"][b][1], v0 - 500) and r["restored"] and r["left_unused"] == [doc.getObject(s2).Label]
+          and doc.getObject(p2) is not None and near(volume(b), v0) and list(doc.UndoNames) == undo_before, r)
+    r = o.delete_objects([p2])
+    F = doc.getObject(pk)
+    check("feature in mezzo alla cronologia: la successiva si ricollega, volume atteso",
+          r["ok"] and doc.getObject(p2) is None and F.BaseFeature.Name == p1 and F.isValid()
+          and near(volume(b), v0 - 500) and B.Tip.Name == pk, (r, F.BaseFeature.Name))
+    check("sketch rimasto senza uso segnalato", r.get("left_unused") == [doc.getObject(s2).Label], r)
+    o.undo(1)
+    check("undo: feature e cronologia ripristinate", doc.getObject(p2) is not None
+          and F.BaseFeature.Name == p2 and near(volume(b), v0))
+    r = o.delete_objects([pk])
+    check("eliminata l'ultima feature: il Tip passa alla precedente", B.Tip.Name == p2 and near(volume(b), 8500), B.Tip.Name)
+    o.undo(1)
+    s2_label = doc.getObject(s2).Label
+    r = o.delete_objects([s2], with_dependents=True)
+    check("with_dependents: sketch e feature che lo usa", sorted(d["label"] for d in r["deleted"])
+          == sorted([s2_label, "Rialzo"]) and doc.getObject(p2) is None and doc.getObject(s2) is None, r)
+    check("with_dependents: dipendenti elencati, modello valido", r["dependents"] == ["Rialzo"]
+          and F.isValid() and near(volume(b), v0 - 500), r)
+    o.undo(1)
+    names = [f["name"] for f in o.find_edges({"parallel_to": "z"}, None)["edges"]]
+    fl = o.fillet(names[:1], 1, "Raccordo", None)["feature"]["name"]
+    expect_error("feature prima di un raccordo (spigoli usati): rifiutata",
+                 lambda: o.delete_objects([pk]), "PermissionError")
+    o.undo(1)
+    dp = o.create_datum_plane(b, "XY_Plane", 30, 0, 0, "Alto")["plane"]
+    r = o.delete_objects([dp])
+    check("piano datum non usato eliminato", r["ok"] and doc.getObject(dp) is None)
+    expect_error("origine del Body rifiutata", lambda: o.delete_objects(["XY_Plane"]), "ValueError")
+    o.set_parameter("spessore", 10)
+    expect_error("foglio Parametri rifiutato", lambda: o.delete_objects(["Parametri"]), "ValueError")
+    expect_error("oggetto inesistente", lambda: o.delete_objects(["Nessuno"]), "KeyError")
+    b2 = o.create_body("Altro")["body"]
+    s4 = o.create_sketch(b2, "XY_Plane")["sketch"]
+    rect(s4, 50, 0, 10, 10)
+    o.pad(s4, 5)
+    n0 = len(doc.Objects)
+    r = o.delete_objects([b2])
+    check("Body intero eliminato con tutto il contenuto, l'altro intatto",
+          r["ok"] and doc.getObject(b2) is None and r["volumes_mm3"].get(b2, [0, 1])[1] is None
+          and len(doc.Objects) < n0 - 5 and near(volume(b), v0), (len(doc.Objects), n0, r["volumes_mm3"]))
+    check("cancellazione nel registro", o.get_plan()["log"][-1]["label"].startswith("elimina"))
+    # tavola che usa il Body: rifiuto
+    o.create_drawing(b, None, ["Front"])
+    try:
+        o.delete_objects([b])
+        check("Body usato da una tavola: rifiutato", False, "nessun errore")
+    except PermissionError as e:
+        check("Body usato da una tavola: rifiutato", "with_dependents" in str(e), str(e))
+    expect_error("anche con with_dependents la tavola va tolta con delete_drawing",
+                 lambda: o.delete_objects([b], with_dependents=True), "ValueError")
+
+    # assiemi
+    o.new_document("DA")
+    doc = App.ActiveDocument
+    fl = o.create_body("Flangia")["body"]
+    ring(fl, 40, 15, 10, "Disco")
+    ru = o.create_body("Ruota")["body"]
+    ring(ru, 25, 15, 8, "Corona")
+    a = o.create_assembly("Gruppo")
+    asm = doc.getObject(a["assembly"])
+    pf, pr = o.add_part(fl), o.add_part(ru)
+    o.ground_part("Flangia_1")
+    fe = o.find_edges({"type": "circle", "radius": 15, "z": 10}, fl)["edges"][0]["name"]
+    re_ = o.find_edges({"type": "circle", "radius": 15, "z": 0}, ru)["edges"][0]["name"]
+    jr = o.add_joint("Revolute", "Flangia_1", fe, "Ruota_1", re_, skip_dry_run=True)["joint"]
+    pr2 = o.add_part(ru)
+    jr2 = o.add_joint("Revolute", "Flangia_1", fe, "Ruota_2", re_, skip_dry_run=True)["joint"]
+    o.couple_joints(jr2, jr, -1.0)
+    expect_error("vincolo d'assieme con delete_objects: rifiutato", lambda: o.delete_objects([jr]), "ValueError")
+    expect_error("pezzo d'assieme con delete_objects: rifiutato", lambda: o.delete_objects([pr["part"]]), "ValueError")
+    r = o.delete_joints([jr])
+    check("delete_joints: vincolo eliminato, pezzo libero e accoppiamento tolto",
+          r["ok"] and jr not in [j.Name for j in ca._joints(asm)] and "Ruota_1" in r["not_connected_to_ground"]
+          and r.get("uncoupled") == [doc.getObject(jr2).Label]
+          and doc.getObject(jr2).ClaudeCADCoupledTo is None, r)
+    o.undo(1)
+    check("undo di delete_joints: vincolo e accoppiamento tornano",
+          jr in [j.Name for j in ca._joints(asm)] and doc.getObject(jr2).ClaudeCADCoupledTo is not None)
+    g = [j for j in ca._joint_group(asm).Group if hasattr(j, "ObjectToGround")][0]
+    r = o.delete_joints([g.Label])
+    check("eliminato il fissaggio: avviso, nessun pezzo fisso", r["ok"] and "warning" in r and not ca._grounded(asm), r)
+    o.undo(1)
+    expect_error("remove_part di un pezzo con vincoli: rifiutato",
+                 lambda: o.remove_part("Ruota_2"), "PermissionError")
+    r = o.remove_part("Ruota_2", with_joints=True)
+    check("remove_part con i vincoli: pezzo e vincolo tolti, Body ancora usato resta nascosto",
+          r["ok"] and r["deleted_joints"][0]["type"] == "Revolute" and not r["body_shown"]
+          and len(ca._parts(asm)) == 2 and doc.getObject(ru) is not None, r)
+    o.delete_joints([jr])
+    r = o.remove_part("Ruota_1")
+    check("remove_part dell'ultimo Link: il Body torna visibile", r["ok"] and r["body_shown"]
+          and doc.getObject(ru).Visibility, r)
+    r = o.delete_objects([asm.Name])
+    check("assieme intero eliminato, i Body restano e tornano visibili",
+          r["ok"] and doc.getObject(a["assembly"]) is None and doc.getObject(fl) is not None
+          and doc.getObject(fl).Visibility and not [x for x in doc.Objects if x.TypeId == "App::Link"], r)
+
+
 def ring(body, ro, ri, h, label):
     s = o.create_sketch(body, "XY_Plane")["sketch"]
     o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": ro},
@@ -1964,6 +2090,7 @@ try:
     run_assembly_070()
     run_assembly_100()
     run_gears_110()
+    run_delete_111()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

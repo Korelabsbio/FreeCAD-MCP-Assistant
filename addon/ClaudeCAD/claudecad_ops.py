@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 
 EXPORTED = [
     "version",
@@ -97,6 +97,9 @@ EXPORTED = [
     "add_gear",
     "gear_pair",
     "couple_joints",
+    "delete_objects",
+    "delete_joints",
+    "remove_part",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -1786,6 +1789,262 @@ def plan_revision(doc=None):
     return (doc.Name, p.get("rev") if p else None, _load_log(doc)["n"])
 
 
+# ---------------------------------------------------------------- cancellazione (0.11.1)
+#
+# Verificato su FreeCAD 1.1.3: Body.removeObject su una feature in mezzo alla
+# cronologia ricollega la feature successiva alla precedente (BaseFeature) e sposta il
+# Tip se serve; removeObjectsFromDocument + removeObject elimina un Body con tutto il
+# contenuto; tutto si annulla con un solo undo se fatto in una transazione.
+# FreeCAD elenca la feature successiva tra gli oggetti che "usano" la precedente solo
+# per il collegamento BaseFeature: non e' una dipendenza vera e non blocca.
+
+_DEL_CONTAINERS = ("PartDesign::Body", "App::Origin", "App::DocumentObjectGroup", "App::Part",
+                   "Assembly::JointGroup")
+_DEL_SKIP_PROPS = {"BaseFeature", "Group", "Origin", "_Body", "Tip", "ExpressionEngine",
+                   "InList", "OutList"}
+
+
+def _linked_objects(value, out):
+    if value is None:
+        return
+    if hasattr(value, "TypeId") and hasattr(value, "Name"):
+        out.add(value.Name)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _linked_objects(v, out)
+
+
+def _real_links(y):
+    """Oggetti a cui y e' collegato per ragioni proprie (profilo, appoggio, riferimenti,
+    espressioni), escluso il solo collegamento della cronologia (BaseFeature)."""
+    out = set()
+    for p in y.PropertiesList:
+        if p in _DEL_SKIP_PROPS:
+            continue
+        try:
+            t = y.getTypeIdOfProperty(p)
+        except Exception:
+            continue
+        if "Link" not in t:
+            continue
+        try:
+            _linked_objects(getattr(y, p), out)
+        except Exception:
+            pass
+    for _, expr in getattr(y, "ExpressionEngine", []) or []:
+        for x in y.OutList:
+            if re.search(r"(?<![\w<])" + re.escape(x.Name) + r"\b", expr) or f"<<{x.Label}>>" in expr:
+                out.add(x.Name)
+    return out
+
+
+def _owned(obj):
+    """L'oggetto e tutto cio' che contiene (Body con origine e feature, assieme con
+    vincoli e pezzi)."""
+    out = {obj.Name}
+    if obj.TypeId == "PartDesign::Body":
+        for x in obj.Group:
+            out.add(x.Name)
+        if obj.Origin is not None:
+            out.add(obj.Origin.Name)
+            out |= {x.Name for x in obj.Origin.OriginFeatures}
+    elif obj.TypeId == "Assembly::AssemblyObject":
+        for x in obj.Group:
+            out.add(x.Name)
+            if x.TypeId == "Assembly::JointGroup":
+                out |= {j.Name for j in x.Group}
+    return out
+
+
+def _is_origin_part(x):
+    return x.TypeId == "App::Origin" or (x.TypeId in ("App::Line", "App::Plane") and
+                                         any(p.TypeId == "App::Origin" for p in x.InList))
+
+
+def _refuse_delete(obj):
+    t = obj.TypeId
+    if t == "Spreadsheet::Sheet" and obj.Name == SHEET_NAME:
+        return "e' il foglio Parametri: usa delete_parameter per i singoli parametri"
+    if t.startswith("TechDraw::"):
+        return "fa parte di una tavola: usa delete_drawing"
+    if _is_origin_part(obj):
+        return "fa parte dell'origine di un Body e non si elimina"
+    if t == "Assembly::JointGroup":
+        return "e' il gruppo dei vincoli di un assieme: usa delete_joints"
+    if hasattr(obj, "JointType") or hasattr(obj, "ObjectToGround"):
+        return "e' un vincolo di un assieme: usa delete_joints"
+    if t == "App::Link" and any(p.TypeId == "Assembly::AssemblyObject" for p in obj.InList):
+        return "e' un pezzo di un assieme: usa remove_part"
+    return None
+
+
+def _delete_plan(doc, names, with_dependents):
+    objs = [_obj(n) for n in names]
+    for x in objs:
+        why = _refuse_delete(x)
+        if why:
+            raise ValueError(f"{x.Label}: {why}")
+    targets = set()
+    for x in objs:
+        targets |= _owned(x)
+    deps_all = []
+    while True:
+        found = []
+        for y in doc.Objects:
+            if y.Name in targets or y.TypeId in _DEL_CONTAINERS:
+                continue
+            if _real_links(y) & targets:
+                found.append(y)
+        if not found:
+            break
+        if not with_dependents:
+            raise PermissionError(
+                "non eliminato: altri oggetti dipendono da quelli indicati: "
+                + ", ".join(f"{y.Label} ({y.TypeId.split('::')[-1]})" for y in found)
+                + ". Elimina anche quelli con with_dependents=true (vedi prima preview=true)")
+        for y in found:
+            why = _refuse_delete(y)
+            if why:
+                raise ValueError(f"{y.Label} dipende dagli oggetti da eliminare e {why}")
+            deps_all.append(y)
+            targets |= _owned(y)
+    return objs, targets, deps_all
+
+
+def _do_delete(doc, targets):
+    objs = [doc.getObject(n) for n in targets if doc.getObject(n) is not None]
+    tops = [x for x in objs if x.TypeId in ("PartDesign::Body", "Assembly::AssemblyObject")]
+    inside = set()
+    for t in tops:
+        inside |= _owned(t) - {t.Name}
+    # feature e oggetti sciolti: dentro un Body dall'ultima alla prima, cosi' la
+    # cronologia si ricollega passo per passo
+    loose = [x for x in objs if x.Name not in inside and x not in tops]
+
+    def order(x):
+        b = x.getParentGeoFeatureGroup() if hasattr(x, "getParentGeoFeatureGroup") else None
+        if b is not None and b.TypeId == "PartDesign::Body":
+            g = [y.Name for y in b.Group]
+            return (0, b.Name, -(g.index(x.Name) if x.Name in g else 0))
+        return (1, "", 0)
+    for x in sorted(loose, key=order):
+        b = x.getParentGeoFeatureGroup() if hasattr(x, "getParentGeoFeatureGroup") else None
+        if b is not None and b.TypeId == "PartDesign::Body":
+            b.removeObject(x)
+        if doc.getObject(x.Name) is not None:
+            doc.removeObject(x.Name)
+    shown = []
+    for t in tops:
+        if t.TypeId == "Assembly::AssemblyObject":
+            bodies = [p.LinkedObject for p in t.Group if p.TypeId == "App::Link" and p.LinkedObject is not None]
+            jg = [x for x in t.Group if x.TypeId == "Assembly::JointGroup"]
+            for g in jg:
+                for j in list(g.Group):
+                    doc.removeObject(j.Name)
+            for x in list(t.Group):
+                if doc.getObject(x.Name) is not None:
+                    doc.removeObject(x.Name)
+            doc.removeObject(t.Name)
+            for bd in bodies:  # add_part li aveva nascosti
+                if doc.getObject(bd.Name) is not None and not any(
+                        l.TypeId == "App::Link" for l in bd.InList):
+                    bd.Visibility = True
+                    shown.append(bd.Label)
+        else:
+            t.removeObjectsFromDocument()
+            if doc.getObject(t.Name) is not None:
+                doc.removeObject(t.Name)
+    return shown
+
+
+def delete_objects(names, with_dependents=False, preview=False):
+    """Elimina feature, sketch, piani datum, testi, Body interi (con tutto il contenuto)
+    o assiemi interi (vincoli e pezzi; i Body restano). Se altri oggetti dipendono da
+    quelli indicati rifiuta e li elenca, salvo with_dependents=True. Una feature in
+    mezzo alla cronologia viene tolta ricollegando la successiva alla precedente.
+    preview=True: esegue la cancellazione in prova, misura volumi ed errori e annulla."""
+    if isinstance(names, str):
+        names = [names]
+    if not names:
+        raise ValueError("indica gli oggetti da eliminare")
+    doc = _doc()
+    objs, targets, deps = _delete_plan(doc, names, bool(with_dependents))
+    listing = [{"name": n, "label": doc.getObject(n).Label, "type": doc.getObject(n).TypeId}
+               for n in sorted(targets)
+               if doc.getObject(n) is not None and not _is_origin_part(doc.getObject(n))]
+    label = "elimina " + ", ".join(x.Label for x in objs)
+
+    # chi usava cosa, prima della cancellazione: per segnalare sketch e piani orfani
+    users = {}
+    for d in listing:
+        o_ = doc.getObject(d["name"])
+        for x in o_.OutList:
+            users.setdefault(x.Name, set()).add(o_.Name)
+    if preview:
+        if not doc.UndoMode:
+            doc.UndoMode = 1
+        before = _snapshot(doc)
+        vb = _volumes(doc)
+        undo_top = list(doc.UndoNames)
+        doc.openTransaction("ClaudeCAD prova cancellazione")
+        try:
+            shown = _do_delete(doc, targets)
+            doc.recompute()
+            diag = _diagnose(doc, before)
+            orphans = _orphans(doc, users)
+            changes = _vol_changes(vb, _volumes(doc))
+        finally:
+            doc.abortTransaction()
+            doc.recompute()
+        restored = all(doc.getObject(d["name"]) is not None for d in listing) and \
+            list(doc.UndoNames) == undo_top
+        res = {"ok": not diag["new_errors"], "preview": True, "deleted": listing,
+               "dependents": [y.Label for y in deps], "volumes_mm3": changes,
+               "restored": restored}
+        if orphans:
+            res["left_unused"] = orphans
+        if shown:
+            res["bodies_shown"] = shown
+        if diag["new_errors"]:
+            res["errors"] = [o_ if isinstance(o_, dict) else _err_info(o_) for o_ in diag["new_errors"]]
+            res["probable_cause"] = diag.get("probable_cause")
+        _log_action(doc, "prova: " + label, "prova", None if restored else "documento non ripristinato")
+        return res
+
+    vb = _volumes(doc)
+
+    def op(doc_):
+        shown = _do_delete(doc_, targets)
+        res = {"ok": True, "deleted": listing, "dependents": [y.Label for y in deps]}
+        if shown:
+            res["bodies_shown"] = shown
+        doc_.recompute()
+        orphans = _orphans(doc_, users)
+        if orphans:
+            res["left_unused"] = orphans
+        res["volumes_mm3"] = _vol_changes(vb, _volumes(doc_))
+        return res
+    return _transaction(label, op)
+
+
+def _vol_changes(before, after):
+    """{body: [prima, dopo]} per i Body cambiati; dopo = None se eliminato."""
+    return {k: [before.get(k), after.get(k)] for k in sorted(set(before) | set(after))
+            if before.get(k) is None or after.get(k) is None or abs(before[k] - after[k]) > 1e-6}
+
+
+def _orphans(doc, users):
+    """Sketch e piani datum usati dagli oggetti eliminati e ora senza utilizzatori."""
+    out = []
+    for name, by in users.items():
+        x = doc.getObject(name)
+        if x is None or x.TypeId not in ("Sketcher::SketchObject", "PartDesign::Plane"):
+            continue
+        if not [y for y in x.InList if y.TypeId not in _DEL_CONTAINERS]:
+            out.append(x.Label)
+    return sorted(out)
+
+
 # ---------------------------------------------------------------- registro delle azioni (0.8.0)
 #
 # Ogni operazione di Claude (riuscita, annullata automaticamente o fallita) finisce nel
@@ -2916,5 +3175,5 @@ if "claudecad_assembly" in _sys.modules:
     _importlib.reload(_sys.modules["claudecad_assembly"])
 
 from claudecad_assembly import (  # noqa: E402,F401
-    add_joint, add_part, bill_of_materials, couple_joints, create_assembly, drive_joint,
-    get_assembly, ground_part, set_joint_limits, solve_assembly)
+    add_joint, add_part, bill_of_materials, couple_joints, create_assembly, delete_joints,
+    drive_joint, get_assembly, ground_part, remove_part, set_joint_limits, solve_assembly)

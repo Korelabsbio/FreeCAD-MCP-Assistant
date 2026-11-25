@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -41,6 +41,9 @@ mcp = _Server(
         "sketch usa promote_to_parameters, e collega le lunghezze delle feature con "
         "link_to_parameter; per cambiare una misura collegata usa set_parameter, per "
         "una non collegata set_datum o edit_feature, non ricreare; "
+        "Cancellazioni (delete_objects, delete_joints, remove_part): prima l'anteprima "
+        "(preview=true o l'elenco dei vincoli), poi conferma esplicita dell'utente, anche "
+        "dentro un piano gia' approvato. "
         "6) dopo ogni feature controlla l'esito e fai uno screenshot; per thickness e "
         "draft scegli le facce con find_faces subito prima; per add_text indica nel "
         "piano testo, altezza, posizione, rilievo o incisione e faccia, e controlla che "
@@ -1125,6 +1128,36 @@ def couple_joints(driven: str, driver: str, ratio: float | None = None, remove: 
     ClaudeCAD: il solutore di FreeCAD 1.1.3 non accoppia i vincoli meccanici.
     Prima metti le ruote in fase (gear_pair place=false -> rotate_hint)."""
     return _out(_call("couple_joints", driven, driver, ratio, remove, assembly))
+
+
+@mcp.tool()
+def delete_objects(names: list[str], with_dependents: bool = False, preview: bool = False) -> str:
+    """Elimina feature, sketch, piani datum, testi, Body interi (con tutto il contenuto)
+    o un assieme intero (vincoli e pezzi; i Body restano e tornano visibili).
+    SEMPRE prima preview=true (esegue in prova, riporta cosa sparisce, volumi prima e
+    dopo, errori, sketch e piani che restano senza uso, poi annulla) e chiedi conferma
+    all'utente. Se altri oggetti dipendono da quelli indicati rifiuta e li elenca;
+    with_dependents=true li elimina insieme. Una feature in mezzo alla cronologia viene
+    tolta ricollegando la successiva alla precedente. Rifiuta: foglio Parametri
+    (delete_parameter), tavole (delete_drawing), vincoli e pezzi d'assieme
+    (delete_joints, remove_part), origine del Body. Annullabile con undo."""
+    return _out(_call("delete_objects", names, with_dependents, preview))
+
+
+@mcp.tool()
+def delete_joints(joints: list[str], assembly: str | None = None) -> str:
+    """Elimina vincoli dell'assieme, compresi i fissaggi (GroundedJoint), per nome o
+    etichetta. Toglie gli accoppiamenti di couple_joints che li usavano, risolve e
+    riporta i pezzi rimasti liberi. Chiedi conferma prima. Annullabile con undo."""
+    return _out(_call("delete_joints", joints, assembly))
+
+
+@mcp.tool()
+def remove_part(part: str, with_joints: bool = False, assembly: str | None = None) -> str:
+    """Toglie un pezzo (Link) dall'assieme. Con vincoli rifiuta e li elenca, salvo
+    with_joints=true (eliminati anche quelli). Il Body resta nel documento e torna
+    visibile se nessun altro pezzo lo usa. Chiedi conferma prima. Annullabile con undo."""
+    return _out(_call("remove_part", part, with_joints, assembly))
 
 
 def main():
