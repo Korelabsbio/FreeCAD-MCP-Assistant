@@ -85,6 +85,12 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   se la cancellazione fa parte di un piano gia' approvato. Non annullare
   all'indietro (undo) per togliere un oggetto vecchio: porta via anche le
   operazioni fatte dopo.
+- Viste esplose: solo su richiesta, a FreeCAD aperto con la GUI. Nel piano
+  indica asse e gioco (auto) o gli spostamenti, e le etichette (numero, nome,
+  numero_nome o testi). Dopo create_exploded_view controlla interferences e
+  displacement_mm, poi screenshot con exploded. Per la tavola esplosa usa
+  create_assembly_drawing con exploded, balloon_text e, se servono i
+  riferimenti del foglio, zones.
 - In caso di errore fermati, riporta l'errore e proponi la correzione;
   non riprovare a caso.
 - Rispondi in italiano, in modo conciso.

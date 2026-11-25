@@ -1306,6 +1306,172 @@ def run_delete_111():
           and doc.getObject(fl).Visibility and not [x for x in doc.Objects if x.TypeId == "App::Link"], r)
 
 
+def run_exploded_112():
+    print("\n--- Viste esplose (0.11.2)")
+    if not App.GuiUp:
+        print("SALTATA  le viste esplose richiedono la GUI di FreeCAD: verifica manuale "
+              "(tests/PROVA_VISTE_ESPLOSE.md) o test eseguiti dentro FreeCAD")
+        expect_error("senza GUI: errore chiaro", lambda: o.create_exploded_view(auto={"axis": "Z"}),
+                     "RuntimeError")
+        return
+    import base64
+    import claudecad_assembly as ca
+    import FreeCADGui as Gui
+    o.new_document("EX")
+    doc = App.ActiveDocument
+    fl = o.create_body("Flangia")["body"]
+    ring(fl, 40, 15, 10, "Anello")
+    ru = o.create_body("Ruota")["body"]
+    ring(ru, 25, 15, 8, "Mozzo")
+    pe = o.create_body("Perno")["body"]
+    s = o.create_sketch(pe, "XY_Plane")["sketch"]
+    o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": 15}])
+    o.pad(s, 30)
+    sp = o.create_body("Spina")["body"]
+    s = o.create_sketch(sp, "XY_Plane")["sketch"]
+    o.add_geometry(s, [{"type": "circle", "center": [30, 0], "r": 3}])
+    o.pad(s, 10)
+    a = o.create_assembly("Gruppo")
+    asm = doc.getObject(a["assembly"])
+    for b in (fl, ru, pe, sp, sp, sp):
+        o.add_part(b)
+    o.ground_part("Flangia_1")
+    fe = o.find_edges({"type": "circle", "radius": 15, "z": 10}, fl)["edges"][0]["name"]
+    re_ = o.find_edges({"type": "circle", "radius": 15, "z": 0}, ru)["edges"][0]["name"]
+    o.add_joint("Revolute", "Flangia_1", fe, "Ruota_1", re_, skip_dry_run=True)
+    fe0 = o.find_edges({"type": "circle", "radius": 15, "z": 0}, fl)["edges"][0]["name"]
+    pe0 = o.find_edges({"type": "circle", "radius": 15, "z": 0}, pe)["edges"][0]["name"]
+    o.add_joint("Fixed", "Flangia_1", fe0, "Perno_1", pe0, skip_dry_run=True)
+    # tre spine alla stessa quota, sopra la flangia, a 120 gradi
+    for i, name in enumerate(("Spina_1", "Spina_2", "Spina_3")):
+        x = ca._part(asm, name)
+        x.Placement = App.Placement(App.Vector(0, 0, 10), App.Rotation(App.Vector(0, 0, 1), 120 * i))
+    doc.recompute()
+    plc0 = {p.Name: p.Placement.copy() for p in ca._parts(asm)}
+    expect_error("senza spostamenti: rifiutata", lambda: o.create_exploded_view(), "ValueError")
+    expect_error("pezzo inesistente: rifiutata",
+                 lambda: o.create_exploded_view(moves=[{"parts": ["Nulla"], "translate": [0, 0, 5]}]),
+                 "ValueError")
+    expect_error("etichette: modo sconosciuto",
+                 lambda: o.create_exploded_view(auto={"axis": "Z"}, labels="tutto"), "ValueError")
+    r = o.create_exploded_view(auto={"axis": "Z", "gap_mm": 10}, labels="numero_nome")
+    v = r["view"]
+    V = doc.getObject(v)
+    steps = {tuple(st["parts"]): st["translate"][2] for st in r["steps"]}
+    check("auto lungo Z: pezzo fisso fermo, gli altri impilati con il gioco",
+          r["ok"] and r["fixed"] == ["Flangia_1"] and "Flangia_1" not in r["moved_parts"]
+          and near(steps.get(("Perno_1",)), 20) and near(steps.get(("Ruota_1",)), 50)
+          and near(steps.get(("Spina_1", "Spina_2", "Spina_3")), 68) and r["interferences"] == [],
+          r["steps"])
+    check("copie dello stesso Body alla stessa quota: uno spostamento solo",
+          len(r["steps"]) == 3, r["steps"])
+    check("ingombro esploso e montato",
+          near(r["exploded_bbox"]["max"][2], 88, 0.05) and near(r["assembled_bbox"]["max"][2], 30, 0.05),
+          (r["exploded_bbox"], r["assembled_bbox"]))
+    check("vista nativa nel gruppo delle viste esplose dell'assieme",
+          V is not None and V.InList and V.InList[0].TypeId == "Assembly::ViewGroup"
+          and len(V.Group) == 3 and all(x.TypeId == "App::FeaturePython" for x in V.Group))
+    check("etichette numero_nome dalla distinta",
+          r["labels"] == {"Flangia_1": "1 - Flangia", "Perno_1": "2 - Perno", "Ruota_1": "3 - Ruota",
+                          "Spina_1": "4 - Spina", "Spina_2": "4 - Spina", "Spina_3": "4 - Spina"}, r["labels"])
+    check("l'assieme resta montato",
+          all(p.Placement.isSame(plc0[p.Name], 1e-9) for p in ca._parts(asm)))
+    check("get_assembly elenca la vista esplosa",
+          [x["view"] for x in o.get_assembly().get("exploded_views", [])] == [v])
+
+    gdoc = Gui.getDocument(doc.Name)
+    undo0 = list(doc.UndoNames)
+    n0 = len(doc.Objects)
+    mod0 = gdoc.Modified
+    shot = o.screenshot("isometric", None, 640, 480, v, True)
+    data = base64.b64decode(shot["png_base64"])
+    check("screenshot esploso: immagine, assieme rimontato, nessuna traccia",
+          shot["ok"] and data[:4] == b"\x89PNG" and len(data) > 5000
+          and all(p.Placement.isSame(plc0[p.Name], 1e-9) for p in ca._parts(asm))
+          and list(doc.UndoNames) == undo0 and len(doc.Objects) == n0 and gdoc.Modified == mod0
+          and not [x for x in doc.Objects if x.TypeId == "App::AnnotationLabel"]
+          and not any(st.Visibility for st in V.Group),
+          (len(data), len(doc.Objects), n0, list(doc.UndoNames)[:1]))
+    plain = base64.b64decode(o.screenshot("isometric", None, 640, 480)["png_base64"])
+    check("lo screenshot esploso differisce da quello montato", plain != data)
+    expect_error("exploded con view='page': rifiutato",
+                 lambda: o.screenshot("page", "X", 640, 480, v), "ValueError")
+
+    e = o.edit_exploded_view(v, add_moves=[{"parts": ["Flangia_1"],
+                                            "rotate": {"axis": "Z", "angle_deg": 30}}],
+                             labels={"Perno": "Perno D30"})
+    check("modifica: rotazione attorno al centro dei pezzi, etichetta aggiornata e le altre restano",
+          len(e["steps"]) == 4 and all(near(a, b, 0.05) for a, b in
+                                        zip(e["steps"][3]["rotate"]["center"], [0, 0, 5]))
+          and e["labels"]["Perno_1"] == "Perno D30" and e["labels"]["Ruota_1"] == "3 - Ruota", e)
+    e = o.edit_exploded_view(v, remove_steps=[4])
+    check("remove_steps per numero", len(e["steps"]) == 3, e["steps"])
+    e = o.edit_exploded_view(v, add_moves=[{"parts": ["Ruota_1"], "translate": [0, 0, -55]}])
+    check("compenetrazione nella configurazione esplosa segnalata",
+          any({i["part_a"], i["part_b"]} == {"Ruota_1", "Flangia_1"} for i in e["interferences"])
+          and "compenetrano" in e.get("warning", ""), e["interferences"])
+    o.undo(1)
+    check("undo della modifica", len(o.get_exploded_view(v)["steps"]) == 3)
+    expect_error("spostamento nullo: rifiutato",
+                 lambda: o.edit_exploded_view(v, add_moves=[{"parts": ["Ruota_1"], "translate": [0, 0, 0]}]),
+                 "ValueError")
+    expect_error("spostamento eliminato da delete_objects: rifiutato",
+                 lambda: o.delete_objects([V.Group[0].Name]), "ValueError")
+
+    dr = o.create_assembly_drawing(exploded=v, balloon_text="etichette", zones=True)
+    iso = doc.getObject([b["view"] for b in dr["balloons"]][0])
+    texts = {b["item"]: b["text"] for b in dr["balloons"]}
+    sheet = doc.getObject(dr["bom"]["sheet"])
+    check("tavola esplosa: isometrica dalla vista esplosa, pallini con le etichette",
+          iso.Source[0].Name == v and iso.isValid() and dr["exploded_view"] == v
+          and texts == {1: "1 - Flangia", 2: "Perno D30", 3: "3 - Ruota", 4: "4 - Spina"}, (texts, iso.Source))
+    zones = [b["zone"] for b in dr["balloons"]]
+    check("riferimenti di zona del foglio sui pallini e nella distinta",
+          all(z and len(z) == 2 and z[0] in "ABCDEF" and z[1] in "12345678" for z in zones)
+          and sheet.get("E1") == "Zona" and sheet.get("E2") == dr["items"][0]["zone"], zones)
+    expect_error("vista esplosa usata dalla tavola: cancellazione rifiutata",
+                 lambda: o.delete_objects([v]), "PermissionError")
+    o.delete_drawing(dr["page"])
+    expect_error("balloon_text='etichette' senza exploded: rifiutato",
+                 lambda: o.create_assembly_drawing(balloon_text="etichette"), "ValueError")
+
+    r2 = o.create_exploded_view(moves=[{"parts": ["Spina_1", "Spina_2", "Spina_3"], "radial": 1.0}],
+                                labels="nessuna", label="Radiale")
+    d = r2["displacement_mm"]
+    check("radiale: le spine si allontanano dal centro, etichette assenti",
+          r2["steps"][0]["type"] == "Radial" and near(r2["steps"][0]["radial"], 1.0)
+          and all(d[k] > 5 for k in ("Spina_1", "Spina_2", "Spina_3")) and r2["labels"] == {}, r2)
+    expect_error("due viste: get_exploded_view chiede quale", lambda: o.get_exploded_view(), "ValueError")
+    rp = o.remove_part("Spina_3")
+    g2 = o.get_exploded_view(r2["view"])
+    check("remove_part toglie il pezzo dagli spostamenti e dalle etichette",
+          "Spina_3" not in g2["steps"][0]["parts"] and len(g2["steps"][0]["parts"]) == 2
+          and "Spina_3" not in o.get_exploded_view(v)["labels"], (rp, g2["steps"]))
+
+    path = o.save_document("esplosa.FCStd")["path"]
+    App.closeDocument(doc.Name)
+    App.openDocument(path)
+    doc = App.ActiveDocument
+    g = o.get_exploded_view(v)
+    check("dopo la riapertura: spostamenti, etichette e configurazione esplosa",
+          len(g["steps"]) == 3 and g["labels"]["Perno_1"] == "Perno D30"
+          and near(g["exploded_bbox"]["max"][2], 88, 0.05), g)
+    shot = o.screenshot("front", None, 640, 480, v)
+    check("screenshot esploso dopo la riapertura, documento non modificato",
+          shot["ok"] and not Gui.getDocument(doc.Name).Modified)
+    pv = o.delete_objects([v], preview=True)
+    check("anteprima cancellazione: vista e spostamenti", pv["ok"] and pv["restored"]
+          and len(pv["deleted"]) == 4, pv["deleted"])
+    o.delete_objects([v])
+    check("vista eliminata con i suoi spostamenti",
+          doc.getObject(v) is None and len([x for x in doc.Objects if x.TypeId == "App::FeaturePython"
+                                            and hasattr(x, "MovementTransform")]) == 1)
+    asm_name = o.get_assembly()["assembly"]
+    o.delete_objects([asm_name])
+    check("assieme eliminato: anche viste esplose e spostamenti",
+          not [x for x in doc.Objects if x.TypeId in ("App::FeaturePython", "Assembly::ViewGroup")])
+
+
 def ring(body, ro, ri, h, label):
     s = o.create_sketch(body, "XY_Plane")["sketch"]
     o.add_geometry(s, [{"type": "circle", "center": [0, 0], "r": ro},
@@ -2091,6 +2257,7 @@ try:
     run_assembly_100()
     run_gears_110()
     run_delete_111()
+    run_exploded_112()
 except Exception:
     traceback.print_exc()
     results.append(("eccezione non prevista", False, ""))

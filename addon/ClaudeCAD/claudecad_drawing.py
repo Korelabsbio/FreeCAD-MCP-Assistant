@@ -283,8 +283,18 @@ def _size(shape, direction, xdir):
     return max(xs) - min(xs), max(ys) - min(ys)
 
 
+def _src_shape(s):
+    """Forma di una sorgente; per una vista esplosa la forma esplosa calcolata da FreeCAD."""
+    if hasattr(getattr(s, "Proxy", None), "getExplodedShape"):
+        try:
+            return s.Proxy.getExplodedShape(s)
+        except Exception:
+            return None
+    return s.Shape if hasattr(s, "Shape") else None
+
+
 def _source_shape(v):
-    shapes = [s.Shape for s in v.Source if hasattr(s, "Shape") and not s.Shape.isNull()]
+    shapes = [sh for sh in (_src_shape(s) for s in v.Source) if sh is not None and not sh.isNull()]
     if not shapes:
         raise ValueError(f"{v.Name}: sorgente senza solido")
     if len(shapes) == 1:
@@ -628,8 +638,9 @@ def _set_fields(template, values):
 
 def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto",
                    projection="First angle", hidden_lines=True, isometric=False, label=None,
-                   _sources=None, _title=None):
-    """_sources/_title: uso interno (tavola d'assieme: i pezzi dell'assieme)."""
+                   _sources=None, _title=None, _iso_sources=None):
+    """_sources/_title/_iso_sources: uso interno (tavola d'assieme: i pezzi
+    dell'assieme; l'isometrica puo' mostrare la vista esplosa)."""
     import TechDraw  # noqa: F401  (registra i tipi TechDraw)
     template = template or DEFAULT_TEMPLATE
     projection = projection or "First angle"
@@ -672,7 +683,7 @@ def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto
                 front = item.Name
         if isometric:
             iso = doc.addObject("TechDraw::DrawViewPart", "Isometric")
-            iso.Source = sources
+            iso.Source = list(_iso_sources or sources)
             iso.Direction = App.Vector(1, -1, 1)
             iso.XDirection = App.Vector(1, 1, 0)
             iso.HardHidden = False
@@ -1485,24 +1496,98 @@ def _bom_place(page, n_rows):
     return fx, bottom, avail_w, row, warn
 
 
+BALLOON_TEXTS = ("numero", "nome", "numero_nome", "etichette")
+
+
+class _Placed:
+    """Pezzo con la forma nella configurazione esplosa (per _visible_point)."""
+    def __init__(self, link, shape):
+        self.Name, self.Label, self.LinkedObject, self.Shape = \
+            link.Name, link.Label, link.LinkedObject, shape
+
+
+def _zone_markers(path):
+    """Riferimenti della griglia del foglio ISO 5457: colonne (numeri, x) e righe
+    (lettere, y SVG) dai testi upper_marker_N e left_marker_N del modello."""
+    txt = open(path, encoding="utf-8").read()
+    cols, rows = [], []
+    for m in re.finditer(r'<text\b([^>]*)>\s*([A-Z0-9]{1,2})\s*</text>', txt):
+        attrs, val = m.group(1), m.group(2)
+        mid = re.search(r'\bid="(upper|left)_marker_\d+"', attrs)
+        mx = re.search(r'\bx="([\d.]+)"', attrs)
+        my = re.search(r'\by="([\d.]+)"', attrs)
+        if not (mid and mx and my):
+            continue
+        (cols if mid.group(1) == "upper" else rows).append(
+            (float(mx.group(1)) if mid.group(1) == "upper" else float(my.group(1)), val))
+    return sorted(cols), sorted(rows)
+
+
+def _zone(page, x, y):
+    """Zona del foglio (per esempio 'B3') del punto di pagina x, y (mm, y verso l'alto).
+    None se il modello non ha la griglia."""
+    path = _page_template_path(page)
+    cols, rows = _zone_markers(path)
+    if not cols or not rows:
+        return None
+    w, h, _, _ = _template_frames(path)
+    ys = h - y
+    col = min(cols, key=lambda c: abs(c[0] - x))[1]
+    row = min(rows, key=lambda r: abs(r[0] - ys))[1]
+    return f"{row}{col}"
+
+
 def create_assembly_drawing(assembly=None, template="A3_Landscape_ISO5457_minimal", views=None,
                             scale="auto", projection="First angle", isometric=True,
-                            balloons=True, bom=True, materials=None, label=None):
+                            balloons=True, bom=True, materials=None, label=None,
+                            exploded=None, balloon_text="numero", zones=False):
     """Tavola d'assieme: viste dell'assieme (default Front e Top piu' isometrica), pallini
     con i numeri di posizione e distinta base sulla pagina (posizione, descrizione,
-    quantita', materiale). materials: {nome o etichetta del Body: materiale}."""
+    quantita', materiale). materials: {nome o etichetta del Body: materiale}.
+    exploded: vista esplosa per l'isometrica (nome, o "" per l'unica dell'assieme).
+    balloon_text: numero | nome | numero_nome | etichette (quelle della vista esplosa).
+    zones: colonna Zona nella distinta con il riferimento del foglio (per esempio B3)."""
     import claudecad_assembly as ca
     asm = ca._assembly(assembly)
     parts = [p for p in ca._parts(asm) if not p.Shape.isNull()]
     if not parts:
         raise ValueError(f"l'assieme {asm.Label} non ha pezzi: usa add_part")
+    if balloon_text not in BALLOON_TEXTS:
+        raise ValueError("balloon_text: usa " + ", ".join(BALLOON_TEXTS))
+    ex_view, ex_shapes, ex_labels = None, {}, {}
+    if exploded is not None:
+        import claudecad_exploded as ce
+        ex_asm, ex_view, ex_shapes, ex_labels = ce.exploded_placements(exploded or None)
+        if ex_asm.Name != asm.Name:
+            if assembly is None:
+                asm = ex_asm
+                parts = [p for p in ca._parts(asm) if not p.Shape.isNull()]
+            else:
+                raise ValueError(f"la vista {ex_view.Label} e' di un altro assieme ({ex_asm.Label})")
+        if not isometric:
+            raise ValueError("la vista esplosa va nell'isometrica: usa isometric=true")
+    if zones and not balloons:
+        raise ValueError("zones richiede balloons: la zona e' quella del punto indicato dal pallino")
+    if balloon_text == "etichette" and exploded is None:
+        raise ValueError("balloon_text='etichette' richiede exploded (le etichette sono della vista esplosa)")
     views = list(views or ["Front", "Top"])
     res = create_drawing(asm.Name, template, views, scale, projection, False, isometric,
-                         label or f"Tavola {asm.Label}", _sources=parts, _title=asm.Label)
+                         label or f"Tavola {asm.Label}", _sources=parts, _title=asm.Label,
+                         _iso_sources=[ex_view] if ex_view is not None else None)
     doc = o._doc()
     page = doc.getObject(res["page"])
     items = ca.bill_of_materials(asm.Name)["items"]
     materials = dict(materials or {})
+    zone_of = {}
+
+    def text_of(it, part):
+        if balloon_text == "nome":
+            return it["label"]
+        if balloon_text == "numero_nome":
+            return f"{it['item']} - {it['label']}"
+        if balloon_text == "etichette":
+            return ex_labels.get(part.Name) or str(it["item"])
+        return str(it["item"])
 
     def material_of(it):
         return str(materials.get(it["label"], materials.get(it["body"], "")))
@@ -1524,11 +1609,15 @@ def create_assembly_drawing(assembly=None, template="A3_Landscape_ISO5457_minima
             for p in parts:
                 if p.LinkedObject is not None:
                     first_of.setdefault(p.LinkedObject.Name, p)
+            placed_parts = [_Placed(x, ex_shapes[x.Name]) if x.Name in ex_shapes else x
+                            for x in parts] if ex_view is not None else parts
+            by_name = {x.Name: x for x in placed_parts}
             for it in items:
                 part = first_of.get(it["body"])
                 if part is None:
                     continue
-                pt = _visible_point(target, part, [x for x in parts if x.Name != part.Name])
+                pp = by_name[part.Name]
+                pt = _visible_point(target, pp, [x for x in placed_parts if x.Name != part.Name])
                 q = target.projectPoint(pt) - center
                 ang = math.atan2(q.y, q.x) if (abs(q.x) + abs(q.y)) > 1e-6 else math.pi / 2
                 for _ in range(24):  # pallino fuori dal riquadro della vista, lontano dagli altri
@@ -1543,33 +1632,44 @@ def create_assembly_drawing(assembly=None, template="A3_Landscape_ISO5457_minima
                 b = doc_.addObject("TechDraw::DrawViewBalloon", "Balloon")
                 b.SourceView = target
                 page.addView(b)
-                b.Text = str(it["item"])
+                txt = text_of(it, part)
+                b.Text = txt
+                if not txt.isdigit():
+                    b.BubbleShape = "Rectangle"
                 b.Label = f"Pos {it['item']}"
                 b.OriginX, b.OriginY = q.x, q.y
                 b.X, b.Y = bx, by
+                zone = _zone(page, float(getattr(target.X, 'Value', target.X)) + q.x * s,
+                             float(getattr(target.Y, 'Value', target.Y)) + q.y * s)
+                zone_of[it["item"]] = zone
                 out["balloons"].append({"balloon": b.Name, "item": it["item"], "part": part.Label,
-                                        "view": target.Name})
+                                        "view": target.Name, "text": txt, "zone": zone})
             spec["balloons"] = [x["balloon"] for x in out["balloons"]]
         if bom:
             n_rows = len(items) + 1
             x0, y0, width, row, warn = _bom_place(page, n_rows)
             sh = doc_.addObject("Spreadsheet::Sheet", "Distinta")
             sh.Label = f"Distinta {asm.Label}"
-            rows = [BOM_HEAD] + [(str(it["item"]), it["label"], str(it["quantity"]), material_of(it))
-                                 for it in items]
+            head = BOM_HEAD + (("Zona",) if zones else ())
+            rows = [head] + [(str(it["item"]), it["label"], str(it["quantity"]), material_of(it))
+                             + ((zone_of.get(it["item"]) or "",) if zones else ())
+                             for it in items]
+            cols = "ABCDE"[:len(head)]
             for i, r in enumerate(rows, 1):
-                for c, val in zip("ABCD", r):
+                for c, val in zip(cols, r):
                     sh.set(f"{c}{i}", "'" + val if val else "")
                 sh.setRowHeight(str(i), int(round(row / SHEET_UNIT)))
             fixed = 11.0
-            rest = width - 2 * fixed
-            for c, mm in zip("ABCD", (fixed, rest * 0.6, fixed, rest * 0.4)):
+            nfix = 3 if zones else 2
+            rest = width - nfix * fixed
+            widths = (fixed, rest * 0.6, fixed, rest * 0.4) + ((fixed,) if zones else ())
+            for c, mm in zip(cols, widths):
                 sh.setColumnWidth(c, int(round(mm / SHEET_UNIT)))
-            sh.setStyle("A1:D1", "bold")
+            sh.setStyle(f"A1:{cols[-1]}1", "bold")
             doc_.recompute()
             sv = doc_.addObject("TechDraw::DrawViewSpreadsheet", "Distinta_tabella")
             sv.Source = sh
-            sv.CellStart, sv.CellEnd = "A1", f"D{n_rows}"
+            sv.CellStart, sv.CellEnd = "A1", f"{cols[-1]}{n_rows}"
             sv.TextSize = round(min(3.0, row * 0.5) / SHEET_UNIT, 1)
             page.addView(sv)
             sv.ScaleType = "Custom"
@@ -1589,7 +1689,10 @@ def create_assembly_drawing(assembly=None, template="A3_Landscape_ISO5457_minima
     extra = o._transaction("Distinta e pallini", op)
     res["assembly"] = asm.Name
     res["items"] = [{"item": it["item"], "label": it["label"], "quantity": it["quantity"],
-                     "material": material_of(it)} for it in items]
+                     "material": material_of(it), **({"zone": zone_of.get(it["item"])}
+                                                     if zones else {})} for it in items]
+    if ex_view is not None:
+        res["exploded_view"] = ex_view.Name
     res["balloons"] = extra["balloons"]
     res["bom"] = extra["bom"]
     if extra.get("warning"):

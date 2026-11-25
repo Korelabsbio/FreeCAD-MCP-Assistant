@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.11.1**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.11.2**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
 nella vista frontale). 0.8.0 (fasi del piano e registro delle operazioni) verificata con i test
@@ -23,11 +23,13 @@ automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nu
 | `addon/ClaudeCAD/claudecad_ops.py` | operazioni su documento, Sketcher, PartDesign, file, vista, piano |
 | `addon/ClaudeCAD/claudecad_drawing.py` | messe in tavola TechDraw |
 | `addon/ClaudeCAD/claudecad_assembly.py` | assiemi con vincoli (modulo Assembly di FreeCAD 1.1) |
+| `addon/ClaudeCAD/claudecad_gears.py` | ruote dentate a evolvente |
+| `addon/ClaudeCAD/claudecad_exploded.py` | viste esplose (comando nativo del workbench Assembly) |
 | `addon/ClaudeCAD/claudecad_panel.py` | pannello "Piano ClaudeCAD" (PySide) |
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
 
-## Strumenti (84)
+## Strumenti (87)
 
 | Gruppo | Strumenti |
 |---|---|
@@ -50,6 +52,7 @@ automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nu
 | Assiemi | `create_assembly`, `add_part`, `ground_part`, `add_joint`, `solve_assembly`, `get_assembly`, `bill_of_materials`, `drive_joint`, `set_joint_limits`, `create_assembly_drawing` |
 | Ruote dentate | `add_gear`, `gear_pair`, `couple_joints` |
 | Cancellazione | `delete_objects`, `delete_joints`, `remove_part` |
+| Viste esplose | `create_exploded_view`, `get_exploded_view`, `edit_exploded_view` (più `screenshot` e `create_assembly_drawing` con `exploded`) |
 
 Ogni operazione che modifica il documento è una transazione: un solo
 *Undo* la annulla per intero.
@@ -138,6 +141,55 @@ piano d'origine o a un piano datum, e lo usa come profilo di un **Pad** (rilievo
 Con le animazioni di navigazione attive (default di FreeCAD) `screenshot` poteva
 salvare l'immagine a metà della rotazione: una vista «dall'alto» inclinata, osservata
 dopo una vista isometrica. Ora le animazioni sono sospese durante il cambio di vista.
+
+## Viste esplose (0.11.2)
+
+FreeCAD 1.1 ha nel workbench Assembly il comando «Create Exploded View». L'addon crea
+gli stessi oggetti nativi: la vista sta nel gruppo «Exploded Views» dell'assieme, ogni
+spostamento è un oggetto «Move» (tipo Normal o Radial) e la vista si modifica anche a
+mano con doppio clic. Il modulo di FreeCAD (`CommandCreateView`) si importa solo con
+l'interfaccia grafica: senza GUI questi strumenti rispondono con un errore chiaro.
+Verificato su FreeCAD 1.1.3 per Linux, dentro la GUI:
+
+- **L'assieme resta montato.** La configurazione esplosa si calcola senza spostare i
+  pezzi (`_calculateExplodedPlacements` di FreeCAD).
+- **`create_exploded_view`**:
+  - `auto` (asse e gioco): il pezzo fisso resta fermo, gli altri si impilano lungo
+    l'asse; le copie dello stesso Body alla stessa quota si muovono insieme;
+  - `moves` espliciti: traslazione, rotazione attorno a un centro (default il centro
+    dei pezzi dopo gli spostamenti precedenti) o radiale;
+  - riporta interferenze nella configurazione esplosa (escluse quelle già presenti a
+    montaggio tra pezzi fermi l'uno rispetto all'altro), spostamento di ogni pezzo,
+    ingombro esploso e montato;
+  - con lo spostamento radiale i pezzi coassiali al centro restano fermi, e il
+    resoconto lo segnala.
+- **Etichette:** `numero`, `nome`, `numero_nome` (numeri della distinta), `nessuna` o
+  testi liberi per pezzo o Body, salvate nella vista (proprietà `ClaudeCADLabels`).
+- **`screenshot(exploded=...)`**:
+  - esplode l'assieme e mostra le linee di esplosione;
+  - aggiunge le etichette come annotazioni (`App::AnnotationLabel`, rivolte verso lo
+    schermo, con linea di richiamo);
+  - nasconde i simboli dei vincoli, scatta e rimonta;
+  - tutto avviene in una transazione annullata: undo, registro, oggetti e indicatore
+    di modifica restano invariati.
+- **`create_assembly_drawing(exploded=...)`**:
+  - l'isometrica ha come sorgente la vista esplosa; TechDraw la disegna con
+    `getExplodedShape`, mentre le viste ortogonali restano montate;
+  - i pallini puntano ai pezzi nella posizione esplosa;
+  - `balloon_text`: numero, nome, numero_nome o etichette; i testi non numerici
+    hanno il riquadro rettangolare;
+  - `zones=true`: riferimento della griglia del foglio (es. C5, dai marcatori dei
+    modelli ISO 5457) per ogni pallino e colonna Zona nella distinta.
+- **Modifica e cancellazione:**
+  - `edit_exploded_view`: aggiunge o toglie spostamenti, rifà l'automatico, cambia le
+    etichette;
+  - `delete_objects` elimina la vista con i suoi spostamenti, e rifiuta se la vista è
+    sorgente di una tavola;
+  - un singolo spostamento non si elimina con `delete_objects`;
+  - `remove_part` toglie il pezzo da spostamenti ed etichette;
+  - eliminare l'assieme elimina anche le viste esplose.
+- **Prova a mano:** i test automatici dell'installer girano senza GUI e saltano questa
+  parte; la prova a mano è in [`tests/PROVA_VISTE_ESPLOSE.md`](tests/PROVA_VISTE_ESPLOSE.md).
 
 ## Cancellazione di oggetti, vincoli e pezzi (0.11.1)
 
@@ -594,8 +646,9 @@ solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
 dell'installazione. Il test usa una cartella temporanea e alla fine stampa
-`419/419 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate, 20 testo,
-21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi, 32 movimento e tavola d'assieme, 32 ruote dentate, 27 cancellazione).
+`420/420 test superati` (35 fase 1, 34 fase 2, 31 fase 4, 22 fase 3, 19 fasi e registro, 10 prova dei parametri, 20 feature avanzate, 20 testo,
+21 corpi, 42 tavole, 16 filettature e quote, 24 robustezza, 15 limiti 0.6.3–0.6.4, 19 assiemi, 32 movimento e tavola d'assieme, 32 ruote dentate, 27 cancellazione, 1 viste esplose senza GUI). Eseguito dentro la GUI di FreeCAD lo
+stesso file fa 31 test sulle viste esplose al posto di quello senza GUI (450 in tutto).
 Il server MCP ha un test a parte, senza FreeCAD (`tests/test_mcp_server.py`, 6 test),
 eseguito anche dall'installer con il Python del venv. I test della coda usano un server
 sulla porta 9898. Senza GUI il PDF non si può esportare: il test verifica che venga
@@ -650,9 +703,7 @@ Con lo script, l'aggiornamento diventa: `git pull` del bundle, poi `install.ps1`
 
 ## Prossimi passi
 
-- Assiemi, seconda parte: movimento dei vincoli con collisioni, tavola d'assieme
-  con distinta base, vincoli meccanici.
-- Ruote dentate a evolvente (piano pronto, sospeso).
+- Distinta base estesa (comando BOM nativo del workbench Assembly, codici, materiali).
 - Vista a grafo delle dipendenze; pacchetto per Addon Manager.
 
 ## Regole di lavoro consigliate (Progetto / CLAUDE.md)

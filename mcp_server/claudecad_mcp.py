@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.11.1"
+VERSION = "0.11.2"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -81,6 +81,10 @@ mcp = _Server(
         "da solo alla partenza) e riporta primo contatto e tratto libero; i vincoli "
         "meccanici di FreeCAD (ingranaggi, cinghie, viti) non accoppiano: usa "
         "couple_joints. Tavola d'assieme con create_assembly_drawing, solo su richiesta. "
+        "Viste esplose (solo su richiesta): create_exploded_view con auto (asse e gioco) o "
+        "moves espliciti; controlla interferences e displacement_mm, poi "
+        "screenshot(exploded=vista); per la tavola esplosa create_assembly_drawing con "
+        "exploded, balloon_text ed eventualmente zones. "
         "Ruote dentate: add_gear in un Body vuoto per ruota, poi gear_pair per "
         "posizionarle e verificarle; riporta gioco e distanza tra i fianchi. Per pezzi da "
         "stampare in un pezzo solo chiedi o proponi un gioco tra i fianchi di almeno "
@@ -402,11 +406,15 @@ def export(path: str, objects: list[str] | None = None, overwrite: bool = False,
 
 @mcp.tool()
 def screenshot(view: str = "isometric", target: str | None = None,
-               width: int = 800, height: int = 600):
+               width: int = 800, height: int = 600, exploded: str | None = None,
+               labels: bool = True):
     """Immagine della vista 3D. view: isometric, front, top, right, sketch
     (per 'sketch' indicare target = nome dello sketch), page (immagine di una tavola
-    TechDraw: target = nome della pagina; conta solo width)."""
-    res = _call("screenshot", view, target, width, height)
+    TechDraw: target = nome della pagina; conta solo width).
+    exploded: nome di una vista esplosa ("" = l'unica dell'assieme): l'assieme viene
+    esploso solo per la foto, con linee di esplosione ed etichette (labels=false per
+    toglierle), e rimontato; nessuna modifica al documento."""
+    res = _call("screenshot", view, target, width, height, exploded, labels)
     if not res.get("ok"):
         return _out(res)
     return Image(data=base64.b64decode(res["png_base64"]), format="png")
@@ -1070,16 +1078,23 @@ def create_assembly_drawing(assembly: str | None = None,
                             views: list[str] | None = None, scale: str = "auto",
                             projection: str = "First angle", isometric: bool = True,
                             balloons: bool = True, bom: bool = True,
-                            materials: dict | None = None, label: str | None = None) -> str:
+                            materials: dict | None = None, label: str | None = None,
+                            exploded: str | None = None, balloon_text: str = "numero",
+                            zones: bool = False) -> str:
     """Tavola d'assieme: viste dell'assieme (default Front e Top, piu' isometrica),
     pallini con i numeri di posizione sull'isometrica e distinta base sulla pagina
     (Pos., Descrizione, Q.ta', Materiale) accanto al cartiglio. materials: {nome o
     etichetta del Body: materiale}. Poi usa set_title_block, screenshot con
     view="page" ed export_drawing come per le tavole dei pezzi. La tavola mostra
     l'assieme nella posizione attuale (drive_joint). Distinta e pallini non si
-    aggiornano da soli: se l'assieme cambia, delete_drawing e ricrea."""
+    aggiornano da soli: se l'assieme cambia, delete_drawing e ricrea.
+    exploded: vista esplosa per l'isometrica ("" = l'unica dell'assieme); le viste
+    ortogonali restano montate. balloon_text: numero, nome, numero_nome o etichette
+    (quelle della vista esplosa; i testi non numerici hanno il riquadro rettangolare).
+    zones: colonna Zona nella distinta con il riquadro del foglio indicato dal pallino
+    (lettera di riga e numero di colonna della griglia ISO 5457, per esempio C5)."""
     return _out(_call("create_assembly_drawing", assembly, template, views, scale, projection,
-                      isometric, balloons, bom, materials, label))
+                      isometric, balloons, bom, materials, label, exploded, balloon_text, zones))
 
 
 @mcp.tool()
@@ -1158,6 +1173,42 @@ def remove_part(part: str, with_joints: bool = False, assembly: str | None = Non
     with_joints=true (eliminati anche quelli). Il Body resta nel documento e torna
     visibile se nessun altro pezzo lo usa. Chiedi conferma prima. Annullabile con undo."""
     return _out(_call("remove_part", part, with_joints, assembly))
+
+
+@mcp.tool()
+def create_exploded_view(assembly: str | None = None, moves: list[dict] | None = None,
+                         auto: dict | None = None, labels: str | dict = "numero",
+                         label: str | None = None) -> str:
+    """Vista esplosa nativa di FreeCAD (workbench Assembly, modificabile anche a mano con
+    doppio clic); l'assieme resta montato. Richiede FreeCAD con interfaccia grafica.
+    auto: {"axis": "Z" (o X, Y, -Z..., o [x,y,z]), "gap_mm": 10, "fixed": pezzo}:
+    il pezzo fisso (default quello con ground_part) resta fermo, gli altri si impilano
+    lungo l'asse con il gioco; le copie dello stesso Body alla stessa quota si muovono
+    insieme. moves (dopo auto, in ordine): {"parts": [...], "translate": [x,y,z],
+    "rotate": {"axis": "Z", "angle_deg": 30, "center": [x,y,z] (default centro dei
+    pezzi)}} oppure {"parts": [...], "radial": fattore} (1 = ogni pezzo si allontana
+    dal centro dell'assieme quanto ne dista). labels: numero, nome, numero_nome (dalla
+    distinta), nessuna, o {pezzo o Body: testo}. Riporta interferenze nella
+    configurazione esplosa, spostamento di ogni pezzo e ingombro esploso."""
+    return _out(_call("create_exploded_view", assembly, moves, auto, labels, label))
+
+
+@mcp.tool()
+def get_exploded_view(view: str | None = None, assembly: str | None = None) -> str:
+    """Spostamenti, etichette, interferenze e ingombro di una vista esplosa."""
+    return _out(_call("get_exploded_view", view, assembly))
+
+
+@mcp.tool()
+def edit_exploded_view(view: str | None = None, add_moves: list[dict] | None = None,
+                       remove_steps: list | None = None, auto: dict | None = None,
+                       labels: str | dict | None = None, assembly: str | None = None) -> str:
+    """Modifica una vista esplosa. remove_steps: nomi o numeri (da 1) degli spostamenti;
+    auto: sostituisce tutti gli spostamenti con quelli automatici; add_moves: aggiunti in
+    coda (formato di create_exploded_view); labels: un modo le rifa' tutte, un
+    dizionario cambia solo i pezzi indicati. Per eliminarla: delete_objects."""
+    return _out(_call("edit_exploded_view", view, add_moves, remove_steps, auto, labels,
+                      assembly))
 
 
 def main():

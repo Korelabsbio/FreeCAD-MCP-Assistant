@@ -232,6 +232,10 @@ def _report(asm, code=None):
         "not_connected_to_ground": free,
         "interferences": _interferences(asm),
     }
+    import claudecad_exploded as ce
+    views = ce.list_exploded_views(asm)
+    if views:
+        res["exploded_views"] = views
     if code is not None:
         res["solver_code"] = code
     if not grounded:
@@ -1107,6 +1111,8 @@ def remove_part(part, with_joints=False, assembly=None):
 
     def op(doc):
         uncoupled = _remove_joints(doc, asm, used)
+        import claudecad_exploded as ce
+        dropped = ce.drop_part(doc, asm, p)
         doc.removeObject(p.Name)
         shown = False
         if body is not None and not any(x.TypeId == "App::Link" for x in body.InList):
@@ -1120,6 +1126,8 @@ def remove_part(part, with_joints=False, assembly=None):
                "not_connected_to_ground": rep.get("not_connected_to_ground", [])}
         if uncoupled:
             res["uncoupled"] = uncoupled
+        if dropped:
+            res["removed_exploded_steps"] = dropped
         return res
     return o._transaction(f"togli {p.Label} dall'assieme", op)
 

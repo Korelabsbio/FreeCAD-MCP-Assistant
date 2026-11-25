@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.11.1"
+VERSION = "0.11.2"
 
 EXPORTED = [
     "version",
@@ -100,6 +100,9 @@ EXPORTED = [
     "delete_objects",
     "delete_joints",
     "remove_part",
+    "create_exploded_view",
+    "get_exploded_view",
+    "edit_exploded_view",
 ]
 
 ORIGIN_PLANES = ("XY_Plane", "XZ_Plane", "YZ_Plane")
@@ -922,9 +925,19 @@ def export(path, objects=None, overwrite=False, stl_tolerance_mm=0.05):
 
 # ---------------------------------------------------------------- vista
 
-def screenshot(view="isometric", target=None, width=800, height=600):
+def screenshot(view="isometric", target=None, width=800, height=600, exploded=None,
+               labels=True):
     """view: isometric|front|top|right|sketch|page. Richiede la GUI.
-    view='page': target = nome della pagina TechDraw."""
+    view='page': target = nome della pagina TechDraw.
+    exploded: vista esplosa da mostrare (nome, o "" per l'unica dell'assieme attivo):
+    l'assieme viene esploso per la foto, con linee ed etichette (labels), e rimontato."""
+    if exploded is not None:
+        if view in ("page", "sketch"):
+            raise ValueError("exploded vale per le viste 3D: isometric, front, top, right")
+        import claudecad_exploded as ce
+        return ce.with_exploded(exploded or None,
+                                lambda: screenshot(view, target, width, height), bool(labels),
+                                view)
     if view == "page":
         if not target:
             raise ValueError("view='page' richiede target = nome della pagina")
@@ -1851,9 +1864,21 @@ def _owned(obj):
     elif obj.TypeId == "Assembly::AssemblyObject":
         for x in obj.Group:
             out.add(x.Name)
-            if x.TypeId == "Assembly::JointGroup":
+            if x.TypeId in ("Assembly::JointGroup", "Assembly::ViewGroup"):
                 out |= {j.Name for j in x.Group}
+    elif _is_exploded_view(obj):
+        out |= {x.Name for x in obj.Group}
     return out
+
+
+def _is_exploded_view(x):
+    return hasattr(getattr(x, "Proxy", None), "getExplodedShape") or (
+        x.TypeId == "App::FeaturePython" and any(p.TypeId == "Assembly::ViewGroup" for p in x.InList))
+
+
+def _is_exploded_step(x):
+    return x.TypeId == "App::FeaturePython" and hasattr(x, "MovementTransform") and \
+        hasattr(x, "References")
 
 
 def _is_origin_part(x):
@@ -1875,6 +1900,10 @@ def _refuse_delete(obj):
         return "e' un vincolo di un assieme: usa delete_joints"
     if t == "App::Link" and any(p.TypeId == "Assembly::AssemblyObject" for p in obj.InList):
         return "e' un pezzo di un assieme: usa remove_part"
+    if t == "Assembly::ViewGroup":
+        return "e' il gruppo delle viste esplose: elimina le singole viste"
+    if _is_exploded_step(obj):
+        return "e' uno spostamento di una vista esplosa: usa edit_exploded_view (remove_steps)"
     return None
 
 
@@ -1937,7 +1966,7 @@ def _do_delete(doc, targets):
     for t in tops:
         if t.TypeId == "Assembly::AssemblyObject":
             bodies = [p.LinkedObject for p in t.Group if p.TypeId == "App::Link" and p.LinkedObject is not None]
-            jg = [x for x in t.Group if x.TypeId == "Assembly::JointGroup"]
+            jg = [x for x in t.Group if x.TypeId in ("Assembly::JointGroup", "Assembly::ViewGroup")]
             for g in jg:
                 for j in list(g.Group):
                     doc.removeObject(j.Name)
@@ -3169,6 +3198,13 @@ if "claudecad_gears" in _sys.modules:
     _importlib.reload(_sys.modules["claudecad_gears"])
 
 from claudecad_gears import add_gear, gear_pair  # noqa: E402,F401
+
+if "claudecad_exploded" in _sys.modules:
+    import importlib as _importlib
+    _importlib.reload(_sys.modules["claudecad_exploded"])
+
+from claudecad_exploded import (  # noqa: E402,F401
+    create_exploded_view, edit_exploded_view, get_exploded_view)
 
 if "claudecad_assembly" in _sys.modules:
     import importlib as _importlib
