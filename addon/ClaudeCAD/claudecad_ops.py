@@ -1029,6 +1029,18 @@ def _users(doc, name):
     return found
 
 
+def _touch_users(doc, names):
+    """Segna da ricalcolare gli oggetti con espressioni sui parametri indicati.
+    FreeCAD 26.3 (snapshot del 16/9/2026) dopo la riapertura di un file non
+    ricalcolava uno sketch su piano datum quando cambiava la cella del foglio:
+    toccare gli utilizzatori rende il ricalcolo esplicito, con ogni versione."""
+    for name in names:
+        for u in _users(doc, name):
+            x = doc.getObject(u["object"])
+            if x is not None:
+                x.touch()
+
+
 def _list_parameters(doc):
     sh = _sheet(doc)
     if sh is None:
@@ -1133,6 +1145,7 @@ def set_parameter(name, value, unit="mm", description=None, allow_errors=False):
             sh.set(cell, content)
         if description is not None:
             sh.set("C" + cell[1:], "'" + str(description))
+        _touch_users(doc, [name])
         errors, volumes = _recompute_report(doc)
         return {"ok": not errors, "parameter": name, "created": created, "old": old,
                 "new": {"value": _param_value(sh, cell), "unit": _param_unit(sh, cell)},
@@ -1232,11 +1245,13 @@ def try_parameters(values, body=None):
     try:
         for name, (cell, content) in cells.items():
             sh.set(cell, content)
+        _touch_users(doc, cells)
         doc.recompute()
         diag = _diagnose(doc, before_valid)
         during = _measure(doc)
     finally:
         doc.abortTransaction()
+        _touch_users(doc, cells)
         doc.recompute()
     restored = _measure(doc) == before and list(doc.UndoNames) == undo_top
     if body:

@@ -1002,7 +1002,10 @@ def run_assembly_100():
     r = o.drive_joint(inv, 25)
     check("pezzo fisso come secondo riferimento: si muove la ruota, la flangia resta ferma",
           r["ok"] and r["moving_parts"] == ["Ruota_1"] and near(r["final_position"], 25)
-          and doc.getObject(pf["part"]).Placement.isSame(f_before, 1e-9) and "note" in r, r)
+          and doc.getObject(pf["part"]).Placement.isSame(f_before, 1e-9)
+          # FreeCAD 1.1 lascia l'ordine dei riferimenti (nota dell'addon); dalla 26.3
+          # FreeCAD scambia i riferimenti mettendo per primo il lato fisso
+          and ("note" in r or ca._joint_parts(doc.getObject(inv))[0].Name == pf["part"]), r)
 
     # tavola d'assieme
     o.add_part(ru)

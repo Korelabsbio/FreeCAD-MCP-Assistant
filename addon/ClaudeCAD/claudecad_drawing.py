@@ -713,10 +713,7 @@ def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto
     doc = o._doc()
     views_ok = _refresh_views([doc.getObject(n) for n in spec["cells"]])
     if _gui_up():
-        try:
-            page.ViewObject.doubleClicked()  # apre la pagina nella GUI
-        except Exception:
-            pass
+        _show_page(page)  # apre la pagina nella GUI
     report = _layout_report(doc, page, spec)
     if _template_frames(tpath)[3] is None and not re.search(r"blank|notitleblock", tpath):
         report["warning"] = ("cartiglio non riconosciuto in questo modello: l'impaginazione "
@@ -1372,14 +1369,64 @@ def export_drawing(page, path, overwrite=False):
     return {"ok": True, "page": p.Name, "path": target, "bytes": os.path.getsize(target)}
 
 
+def _show_page(p):
+    """Apre la pagina nella GUI. Dalla 26.3 il doppio clic apre la pagina solo se
+    nelle preferenze di TechDraw e' attivo il cambio di workbench al clic: si usa
+    show() del ViewProvider, che crea la scheda della pagina in ogni versione.
+    Senza la scheda l'esportazione PDF di FreeCAD 26.3 termina il programma."""
+    vo = getattr(p, "ViewObject", None)
+    if vo is None:
+        return False
+    try:
+        vo.show()
+    except Exception:
+        try:
+            vo.doubleClicked()
+        except Exception:
+            return False
+    try:
+        import TechDrawGui
+        return TechDrawGui.getSceneForPage(p) is not None
+    except Exception:
+        return True
+
+
 def _open_page(p):
     from PySide import QtGui
-    try:
-        p.ViewObject.doubleClicked()
-    except Exception:
-        pass
+    if not _show_page(p):
+        raise RuntimeError(f"non riesco ad aprire la pagina {p.Label} nella GUI di FreeCAD")
     for _ in range(10):
         QtGui.QApplication.processEvents()
+
+
+def _page_scene(p):
+    """Scena Qt della pagina. TechDrawGui.getSceneForPage restituisce la scena con il
+    tipo TechDraw; con la build 26.3 provata (PySide6 6.11) l'involucro Python di quel
+    tipo non e' disponibile ("Failed to wrap object"): in quel caso la scena si prende
+    dalla vista grafica (QGraphicsView, tipo Qt standard) della scheda della pagina."""
+    import TechDrawGui
+    try:
+        sc = TechDrawGui.getSceneForPage(p)
+        if sc is not None:
+            return sc
+    except Exception:
+        pass
+    import FreeCADGui as Gui
+    from PySide import QtWidgets
+    mw = Gui.getMainWindow()
+    area = mw.findChild(QtWidgets.QMdiArea)
+    subs = area.subWindowList() if area is not None else []
+    # la scheda della pagina ha per titolo l'etichetta della pagina (eventualmente
+    # con il nome del documento); se ce n'e' piu' d'una vale quella attiva
+    hits = [w for w in subs if p.Label in w.windowTitle()]
+    act = area.activeSubWindow() if area is not None else None
+    if act in hits:
+        hits = [act] + [w for w in hits if w is not act]
+    for w in hits:
+        for v in w.findChildren(QtWidgets.QGraphicsView):
+            if v.scene() is not None and v.scene().items():
+                return v.scene()
+    raise RuntimeError(f"scena della pagina {p.Label} non trovata nella GUI")
 
 
 def page_screenshot(page, width=1400):
@@ -1395,7 +1442,7 @@ def page_screenshot(page, width=1400):
     spec = _load(doc, p)
     _open_page(p)
     _wait_views([doc.getObject(n) for n in spec["cells"]])
-    scene = TechDrawGui.getSceneForPage(p)
+    scene = _page_scene(p)
     w_mm, h_mm = p.Template.Width.Value, p.Template.Height.Value
     width = int(width)
     height = int(round(width * h_mm / w_mm))
