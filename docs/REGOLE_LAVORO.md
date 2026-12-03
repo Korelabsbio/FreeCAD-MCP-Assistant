@@ -91,6 +91,9 @@ Modelli FreeCAD tramite gli strumenti claudecad.
   displacement_mm, poi screenshot con exploded. Per la tavola esplosa usa
   create_assembly_drawing con exploded, balloon_text e, se servono i
   riferimenti del foglio, zones.
+- FreeCAD 1.1 e 26.3: all'inizio della sessione version indica la versione
+  collegata. Non riaprire con la 1.1 un file salvato con la 26.3. Se
+  l'utente cambia versione, deve chiudere l'altra (stessa porta 9877).
 - In caso di errore fermati, riporta l'errore e proponi la correzione;
   non riprovare a caso.
 - Rispondi in italiano, in modo conciso.

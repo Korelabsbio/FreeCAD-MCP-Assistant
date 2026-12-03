@@ -21,7 +21,7 @@ import FreeCAD as App
 import Part
 import Sketcher
 
-VERSION = "0.11.2"
+VERSION = "0.12.0"
 
 EXPORTED = [
     "version",
@@ -565,9 +565,19 @@ def _sketch_report(s):
 
 # ---------------------------------------------------------------- stato
 
+SUPPORTED_FREECAD = ("1.1", "26.3")
+
+
 def version():
-    return {"ok": True, "addon": VERSION, "freecad": ".".join(App.Version()[:3]),
-            "workspace_root": _workspace_root()}
+    v = App.Version()
+    fc = ".".join(v[:3])
+    res = {"ok": True, "addon": VERSION, "freecad": fc,
+           "freecad_build": str(v[3]) if len(v) > 3 else "",
+           "workspace_root": _workspace_root()}
+    if ".".join(v[:2]) not in SUPPORTED_FREECAD:
+        res["warning"] = (f"FreeCAD {fc} non e' tra le versioni provate con ClaudeCAD ("
+                          + ", ".join(SUPPORTED_FREECAD) + "): usa una di queste")
+    return res
 
 
 def get_state():

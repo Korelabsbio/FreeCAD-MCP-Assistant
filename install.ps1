@@ -4,19 +4,24 @@
 
 .DESCRIPTION
     Esegue in ordine, cambiando solo cio' che serve (si puo' rilanciare):
-      1. controlli: cartella del progetto, FreeCAD 1.1, Python 3.10+
+      1. controlli: cartella del progetto, FreeCAD 1.1 e/o 26.3, Python 3.10+
       2. chiusura dei server MCP 'claudecad' rimasti attivi
-      3. junction dell'addon nella cartella Mod di FreeCAD
+      3. junction dell'addon nella cartella Mod di ogni versione di FreeCAD trovata
       4. ambiente Python del server MCP (venv + pip install -e)
       5. cartella di lavoro e regole di lavoro (CLAUDE.md)
       6. registrazione del server nell'app Claude (claude_desktop_config.json)
       7. registrazione del server in Claude Code (claude mcp add -s user)
-      8. test automatici con FreeCADCmd
+      8. test automatici con il FreeCADCmd di ogni versione (con -GuiTests anche dentro la GUI)
 
 .PARAMETER DryRun
     Mostra cosa farebbe, senza modificare nulla.
 .PARAMETER Uninstall
     Rimuove junction e registrazioni; non tocca modelli, cartella di lavoro e venv.
+.PARAMETER FreeCADCmd
+    Usa solo questo FreeCADCmd invece di cercare tutte le installazioni.
+.PARAMETER GuiTests
+    Esegue anche i test dentro la GUI di FreeCAD (viste esplose, PDF, screenshot), per
+    ogni versione: circa 10 minuti ciascuna, FreeCAD deve essere chiuso.
 .PARAMETER Force
     Se al posto della junction c'e' una cartella vera, la rinomina in .bak invece di fermarsi.
 
@@ -33,6 +38,7 @@ param(
     [switch]$Uninstall,
     [switch]$Force,
     [switch]$SkipTests,
+    [switch]$GuiTests,
     [switch]$SkipDesktop,
     [switch]$SkipClaudeCode
 )
@@ -83,21 +89,23 @@ $verServer = (Select-String -Path $Server -Pattern '^VERSION = "(.+)"').Matches[
 if ($verAddon -ne $verServer) { Fail "versioni incoerenti nel progetto: addon $verAddon, server $verServer" }
 Ok "progetto ClaudeCAD $verAddon"
 
-# FreeCADCmd
-if (-not $FreeCADCmd) {
-    $cands = @()
-    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA "Programs"))) {
+# FreeCAD: tutte le installazioni (1.1 e 26.3 possono convivere)
+$Supported = @("1.1", "26.3")
+$roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA "Programs"))
+$cands = @()
+if ($FreeCADCmd) { $cands = @($FreeCADCmd) }
+else {
+    foreach ($root in $roots) {
         if ($root -and (Test-Path $root)) {
             $cands += Get-ChildItem -Path $root -Directory -Filter "FreeCAD*" -ErrorAction SilentlyContinue |
                 ForEach-Object { Join-Path $_.FullName "bin\FreeCADCmd.exe" } | Where-Object { Test-Path $_ }
         }
     }
-    $pref = $cands | Where-Object { $_ -match "1\.1" } | Select-Object -First 1
-    $FreeCADCmd = if ($pref) { $pref } else { $cands | Select-Object -First 1 }
 }
-if (-not $FreeCADCmd -or -not (Test-Path $FreeCADCmd)) {
+$cands = @($cands | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { [IO.Path]::GetFullPath($_) } | Select-Object -Unique)
+if ($cands.Count -eq 0) {
     # diagnostica: cosa e' stato controllato e cosa c'era
-    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA "Programs"))) {
+    foreach ($root in $roots) {
         if (-not $root) { continue }
         if (-not (Test-Path $root)) { Info "cercato in $root (cartella inesistente)"; continue }
         $dirs = @(Get-ChildItem -Path $root -Directory -Filter "FreeCAD*" -ErrorAction SilentlyContinue)
@@ -113,18 +121,41 @@ $probe = Join-Path $env:TEMP "claudecad_probe.py"
 @"
 import os, FreeCAD
 print('CCAD_VER=' + '.'.join(FreeCAD.Version()[:3]))
+print('CCAD_BUILD=' + str(FreeCAD.Version()[3]).split()[0])
 print('CCAD_MOD=' + os.path.join(FreeCAD.getUserAppDataDir(), 'Mod'))
 import sys
 sys.stdout.flush()
 os._exit(0)
 "@ | Set-Content -Path $probe -Encoding ASCII
-$out = & $FreeCADCmd $probe 2>&1 | Out-String
+$Installs = @()
+$others = @()
+foreach ($c in $cands) {
+    $out = & $c $probe 2>&1 | Out-String
+    $v = ([regex]::Match($out, "CCAD_VER=(\S+)")).Groups[1].Value
+    $bld = ([regex]::Match($out, "CCAD_BUILD=(\S*)")).Groups[1].Value
+    $m = ([regex]::Match($out, "CCAD_MOD=(.+)")).Groups[1].Value.Trim()
+    if (-not $v -or -not $m) { Warn "non riesco a interrogare $c (versione o cartella Mod mancanti)"; continue }
+    $inst = [pscustomobject]@{ Cmd = $c; Gui = (Join-Path (Split-Path $c) "freecad.exe"); Ver = $v; Build = $bld; Mod = $m }
+    $major = ($v -split "\.")[0..1] -join "."
+    if ($Supported -contains $major) { $Installs += $inst } else { $others += $inst }
+}
 Remove-Item $probe -ErrorAction SilentlyContinue
-$fcVer = ([regex]::Match($out, "CCAD_VER=(\S+)")).Groups[1].Value
-$ModDir = ([regex]::Match($out, "CCAD_MOD=(.+)")).Groups[1].Value.Trim()
-if (-not $ModDir) { Fail "non riesco a leggere la cartella Mod da FreeCAD. Output:`n$out" }
-if (-not $fcVer.StartsWith("1.1")) { Warn "FreeCAD ${fcVer}: ClaudeCAD e' verificato su 1.1.x" } else { Ok "FreeCAD $fcVer ($FreeCADCmd)" }
-Ok "cartella Mod: $ModDir"
+foreach ($i in $others) { Warn "FreeCAD $($i.Ver) ($($i.Cmd)): versione non provata con ClaudeCAD, la salto" }
+if ($Installs.Count -eq 0) {
+    if ($others.Count -gt 0) {
+        Warn "nessuna versione provata (1.1, 26.3): uso comunque FreeCAD $($others[0].Ver)"
+        $Installs = @($others[0])
+    } else { Fail "nessun FreeCAD interrogabile" }
+}
+foreach ($i in $Installs) {
+    $tag = if ($i.Build -match "RC|rc") { " $($i.Build)" } else { "" }
+    Ok "FreeCAD $($i.Ver)$tag ($($i.Cmd))"
+    Ok "   cartella Mod: $($i.Mod)"
+}
+$ModDirs = @($Installs | ForEach-Object { $_.Mod } | Select-Object -Unique)
+if ($Installs.Count -gt 1) {
+    Info "piu' versioni installate: aprine una sola alla volta (l'addon usa la porta 9877)"
+}
 
 # Python
 $SysPy = $null
@@ -155,26 +186,27 @@ $desktopRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
 
 # ------------------------------------------------------------------ 3. junction
 Step "3. Addon nella cartella Mod di FreeCAD"
+foreach ($ModDir in $ModDirs) {
 $Link = Join-Path $ModDir "ClaudeCAD"
 $item = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
 $isLink = $item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
 if ($Uninstall) {
     if ($isLink) { Act "rimuovo la junction $Link" { cmd /c rmdir "$Link" | Out-Null } }
     elseif ($item) { Warn "$Link e' una cartella vera: non la tocco" }
-    else { Ok "nessuna junction da rimuovere" }
+    else { Ok "nessuna junction da rimuovere in $ModDir" }
 } else {
     if (-not (Test-Path $ModDir)) { Act "creo $ModDir" { New-Item -ItemType Directory -Force -Path $ModDir -ErrorAction Stop | Out-Null } }
     if ($isLink) {
         $target = @($item.Target)[0]
-        if ($target -and (Same-Path $target $Addon)) { Ok "junction gia' corretta" }
+        if ($target -and (Same-Path $target $Addon)) { Ok "junction gia' corretta: $Link" }
         else {
-            Act "la junction punta a '$target': la ricreo verso $Addon" {
+            Act "la junction $Link punta a '$target': la ricreo verso $Addon" {
                 cmd /c rmdir "$Link" | Out-Null
                 New-Item -ItemType Junction -Path $Link -Target $Addon -ErrorAction Stop | Out-Null
             }
         }
     } elseif ($item) {
-        if (-not $Force) { Fail "$Link e' una cartella vera, non una junction. Rinominala a mano o rilancia con -Force" }
+        if (-not $Force) { Fail "$Link e' una cartella vera, non una junction (per esempio copiata dalla migrazione della configurazione di FreeCAD). Rinominala a mano o rilancia con -Force" }
         $bak = "$Link.bak-" + (Get-Date -Format "yyyyMMdd-HHmmss")
         Act "rinomino la cartella esistente in $bak e creo la junction" {
             Rename-Item -LiteralPath $Link -NewName (Split-Path $bak -Leaf) -ErrorAction Stop
@@ -183,6 +215,7 @@ if ($Uninstall) {
     } else {
         Act "creo la junction $Link -> $Addon" { New-Item -ItemType Junction -Path $Link -Target $Addon -ErrorAction Stop | Out-Null }
     }
+}
 }
 
 # ------------------------------------------------------------------ 4. venv
@@ -295,17 +328,49 @@ if (-not $SkipClaudeCode) {
 
 # ------------------------------------------------------------------ 8. test
 if (-not $Uninstall -and -not $SkipTests) {
-    Step "8. Test automatici (FreeCADCmd)"
-    if ($DryRun) { Info "[prova] eseguirei tests\run_tests.py" }
+    Step "8. Test automatici"
+    if ($DryRun) { Info "[prova] eseguirei tests\run_tests.py con ogni FreeCADCmd" }
     else {
-        $global:LASTEXITCODE = 0
-        $res = & $FreeCADCmd (Join-Path $Repo "tests\run_tests.py") 2>&1 | Out-String
-        $fails = ($res -split "`n") | Where-Object { $_ -match "^FAIL" }
-        $summary = ([regex]::Match($res, "(\d+/\d+ test superati)")).Groups[1].Value
-        if ($LASTEXITCODE -eq 0) { Ok $summary }
-        else {
-            $fails | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
-            Warn "test non tutti superati ($summary): manda l'output completo di tests\run_tests.py"
+        foreach ($i in $Installs) {
+            $global:LASTEXITCODE = 0
+            $res = & $i.Cmd (Join-Path $Repo "tests\run_tests.py") 2>&1 | Out-String
+            $fails = ($res -split "`n") | Where-Object { $_ -cmatch "^FAIL" }
+            $summary = ([regex]::Match($res, "(\d+/\d+ test superati)")).Groups[1].Value
+            if ($LASTEXITCODE -eq 0 -and $summary) { Ok "FreeCAD $($i.Ver), senza GUI: $summary" }
+            else {
+                $fails | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
+                if (-not $summary) { $summary = "nessun riepilogo: i test si sono interrotti" }
+                Warn "FreeCAD $($i.Ver), senza GUI: test non tutti superati ($summary): manda l'output di '$($i.Cmd)' tests\run_tests.py"
+            }
+        }
+        if ($GuiTests) {
+            if (Get-Process -Name FreeCAD -ErrorAction SilentlyContinue) {
+                Warn "test GUI saltati: chiudi FreeCAD e rilancia con -GuiTests"
+            } else {
+                foreach ($i in $Installs) {
+                    if (-not (Test-Path $i.Gui)) { Warn "freecad.exe non trovato accanto a $($i.Cmd): test GUI saltati"; continue }
+                    $resFile = Join-Path $env:TEMP ("claudecad_gui_tests_" + $i.Ver + ".txt")
+                    Remove-Item $resFile -ErrorAction SilentlyContinue
+                    Info "FreeCAD $($i.Ver): test dentro la GUI (circa 10 minuti, FreeCAD si apre e si chiude da solo)"
+                    $env:CLAUDECAD_GUI_RESULT = $resFile
+                    $p = Start-Process -FilePath $i.Gui -ArgumentList ('"' + (Join-Path $Repo "tests\run_gui_tests.py") + '"') -PassThru
+                    if (-not $p.WaitForExit(40 * 60 * 1000)) {
+                        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+                        Warn "FreeCAD $($i.Ver), GUI: oltre 40 minuti, interrotto"
+                    }
+                    Remove-Item Env:\CLAUDECAD_GUI_RESULT -ErrorAction SilentlyContinue
+                    $txt = if (Test-Path $resFile) { Get-Content $resFile -Raw -Encoding UTF8 } else { "" }
+                    $summary = ([regex]::Match($txt, "(\d+)/(\d+) test superati"))
+                    $gfails = ($txt -split "`n") | Where-Object { $_ -cmatch "^FAIL" }
+                    if ($summary.Success -and $summary.Groups[1].Value -eq $summary.Groups[2].Value) {
+                        Ok "FreeCAD $($i.Ver), con GUI: $($summary.Value)"
+                    } else {
+                        $gfails | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
+                        $s2 = if ($summary.Success) { $summary.Value } else { "nessun riepilogo" }
+                        Warn "FreeCAD $($i.Ver), con GUI: $s2. Risultato completo: $resFile"
+                    }
+                }
+            }
         }
         if (Test-Path $VenvPy) {
             $global:LASTEXITCODE = 0

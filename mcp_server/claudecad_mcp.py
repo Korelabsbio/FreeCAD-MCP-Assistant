@@ -9,7 +9,7 @@ try:  # SDK MCP 2.x
 except ImportError:  # SDK MCP 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
 
-VERSION = "0.11.2"
+VERSION = "0.12.0"
 HOST = os.environ.get("CLAUDECAD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLAUDECAD_PORT", "9877"))
 
@@ -243,7 +243,8 @@ def version() -> str:
     if isinstance(res, dict):
         res["server"] = VERSION
         if res.get("addon") and res["addon"] != VERSION:
-            res["warning"] = "server e addon hanno versioni diverse: vedi il messaggio di errore degli altri strumenti"
+            res["warning"] = ("server e addon hanno versioni diverse: vedi il messaggio di errore "
+                              "degli altri strumenti" + (". " + res["warning"] if res.get("warning") else ""))
     return _out(res)
 
 

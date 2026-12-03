@@ -1,4 +1,4 @@
-# ClaudeCAD – FreeCAD 1.1 + Claude (Windows)
+# ClaudeCAD – FreeCAD 1.1 / 26.3 + Claude (Windows)
 
 Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 
@@ -6,7 +6,7 @@ Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 App Claude / Claude Code ──stdio MCP──► claudecad_mcp.py ──XML-RPC 127.0.0.1:9877──► addon ClaudeCAD (in FreeCAD)
 ```
 
-Versione **0.11.2**. Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
+Versione **0.12.0**: funziona con FreeCAD 1.1 e 26.3 (vedi «FreeCAD 26.3»). Fasi 1–4 e corpi multipli verificati su FreeCAD 1.1.3 (test automatici e prova in chat);
 messe in tavola (0.6.0) provate anche su Windows; 0.6.1–0.6.3 verificate con i test automatici,
 con e senza GUI, su FreeCAD 1.1.3 per Linux; 0.6.4 misurata anche su un pezzo reale (albero con 11 quote
 nella vista frontale). 0.8.0 (fasi del piano e registro delle operazioni) verificata con i test
@@ -28,6 +28,47 @@ automatici, con e senza GUI (0.9.0 e 0.9.1 anche con screenshot delle feature nu
 | `addon/ClaudeCAD/claudecad_panel.py` | pannello "Piano ClaudeCAD" (PySide) |
 | `mcp_server/claudecad_mcp.py` | server MCP (SDK `mcp` 1.x o 2.x) |
 | `tests/run_tests.py` | test senza GUI da eseguire con `FreeCADCmd.exe` |
+
+## FreeCAD 26.3 (0.12.0)
+
+FreeCAD 26.3 è la versione che prima si chiamava 1.2; FreeCAD ha adottato una
+numerazione per anno. L'addon e il server sono gli stessi per 1.1 e 26.3: dove
+FreeCAD si comporta in modo diverso, l'addon usa una strada che funziona con
+entrambe.
+
+**Verifiche**
+- 26.3 RC3 su Windows (26.3.0, build del 27/11/2026): 420/420 test senza GUI.
+- 26.3 di sviluppo del 16/9/2026 su Linux (conda-forge): 420/420 senza GUI e
+  450/450 con la GUI.
+- 1.1.3 per Linux con gli stessi file: 420/420 e 450/450.
+- Il sorgente della RC3 è stato controllato per ogni differenza trovata.
+
+**Differenze gestite**
+- **Pagina TechDraw.** Il doppio clic apre la pagina solo se nelle preferenze di
+  TechDraw è attivo il cambio di workbench al clic. Senza pagina aperta,
+  l'esportazione PDF di 26.3 chiude FreeCAD. L'addon apre la pagina con `show()`
+  del ViewProvider.
+- **Screenshot della tavola.** Con la build provata, `TechDrawGui.getSceneForPage`
+  non riesce a restituire la scena a Python («Failed to wrap object»). In quel caso
+  l'addon prende la scena dalla vista grafica della scheda della pagina.
+- **Parametri dopo la riapertura.** Dopo la riapertura di un file, uno sketch su
+  piano datum non si ricalcolava quando cambiava il foglio `Parametri`.
+  `set_parameter` e `try_parameters` segnano da ricalcolare gli oggetti che usano
+  il parametro.
+- **Riferimenti dei vincoli.** FreeCAD 26.3 scambia i riferimenti di un vincolo per
+  mettere per primo il pezzo fisso. Il movimento dei pezzi non cambia.
+
+**Primo avvio e uso**
+- **Primo avvio.** FreeCAD 26.3 chiede cosa fare della configurazione della 1.1:
+  copiarla, condividerla o ripartire da zero. Con «Copia» nasce
+  `%APPDATA%\FreeCAD\v26-3`. Su Windows la junction di ClaudeCAD viene copiata come
+  junction verso lo stesso addon (verificato). L'installer controlla comunque la
+  cartella Mod di ogni versione.
+- **Una versione alla volta.** Entrambe usano la porta 9877 per Claude, quindi va
+  aperta una sola versione per volta.
+- **File salvati con 26.3.** Un file salvato con 26.3 non va riaperto con 1.1.
+- **Versione collegata.** Lo strumento `version` riporta la versione e la build di
+  FreeCAD collegata, e avvisa se la versione non è tra quelle provate.
 
 ## Strumenti (87)
 
@@ -638,10 +679,14 @@ La junction in `...\FreeCAD\v1-1\Mod\ClaudeCAD` punta a questa cartella:
 FreeCAD vede subito i file aggiornati. Il venv del server MCP va reinstallato
 solo se un aggiornamento cambia le dipendenze (sarà indicato nel commit).
 
-## Test automatici (senza GUI)
+## Test automatici
 
 ```powershell
-& "C:\Program Files\FreeCAD 1.1\bin\FreeCADCmd.exe" C:\dev\claude-cad\tests\run_tests.py
+# senza GUI (1.1 oppure 26.3)
+& "C:\Program Files\FreeCAD 26.3\bin\freecadcmd.exe" C:\dev\claude-cad\tests\run_tests.py
+# dentro la GUI: FreeCAD si apre, esegue i test (circa 10 minuti) e si chiude da solo;
+# risultato in %TEMP%\claudecad_gui_tests.txt. FreeCAD non deve essere gia' aperto.
+& "C:\Program Files\FreeCAD 26.3\bin\freecad.exe" C:\dev\claude-cad\tests\run_gui_tests.py
 ```
 
 Se FreeCAD è installato altrove, cerca `FreeCADCmd.exe` nella cartella `bin`
@@ -657,9 +702,11 @@ rifiutato. Il pannello grafico non è coperto dai test automatici: va provato a 
 ## Installazione e aggiornamento con lo script
 
 `install.ps1` esegue tutti i passi (si può rilanciare: cambia solo ciò che serve):
-controlli (FreeCAD 1.1, Python 3.10+), chiusura dei server `claudecad` rimasti,
-junction dell'addon nella cartella `Mod`, venv del server MCP, cartella di lavoro
-con `CLAUDE.md`, registrazione nell'app Claude e in Claude Code, test automatici.
+controlli (FreeCAD 1.1 e/o 26.3, Python 3.10+), chiusura dei server `claudecad` rimasti,
+junction dell'addon nella cartella `Mod` di ogni versione trovata, venv del server MCP, cartella di lavoro
+con `CLAUDE.md`, registrazione nell'app Claude e in Claude Code, test automatici con
+ogni versione di FreeCAD trovata (le versioni diverse da 1.1 e 26.3 vengono saltate
+con un avviso).
 
 ```powershell
 # prima volta: prova senza modifiche
@@ -674,7 +721,8 @@ powershell -ExecutionPolicy Bypass -File C:\dev\claude-cad\install.ps1
 | `-Uninstall` | rimuove junction e registrazioni (non tocca modelli, cartella di lavoro, venv) |
 | `-Force` | se al posto della junction c'è una cartella vera, la rinomina in `.bak-…` |
 | `-Workspace <cartella>` | cartella di lavoro (default `C:\dev\cad-progetti`) |
-| `-FreeCADCmd <percorso>` | se FreeCAD non è nella posizione standard |
+| `-FreeCADCmd <percorso>` | usa solo questo FreeCAD (se non è nella posizione standard) |
+| `-GuiTests` | esegue anche i test dentro la GUI, per ogni versione (circa 10 minuti ciascuna, FreeCAD chiuso) |
 | `-SkipTests`, `-SkipDesktop`, `-SkipClaudeCode` | saltano i passi corrispondenti |
 
 Il file `claude_desktop_config.json` viene modificato da `tools/claude_config.py`
