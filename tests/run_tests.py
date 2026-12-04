@@ -1890,6 +1890,13 @@ def run_robustness():
           res["ok"] is False and res["rolled_back"] is True and "trace" not in res, res)
 
     # --- coda: server reale su una porta di prova, svuotata a mano (niente QTimer)
+    # Dentro la GUI con l'addon installato il server dell'addon e' gia' attivo
+    # (porta 9877, svuotato dal QTimer): va fermato, altrimenti start() non apre la
+    # porta di prova e il QTimer esegue le chiamate che il test vuole far scadere.
+    addon_server = rpc._server is not None
+    if addon_server:
+        rpc.stop()
+    queue_timeout0 = rpc.QUEUE_TIMEOUT_S
     rpc.QUEUE_TIMEOUT_S = 0.5
     rpc.start(port=9898, use_timer=False)
     proxy = xmlrpc.client.ServerProxy("http://127.0.0.1:9898", allow_none=True)
@@ -2003,6 +2010,10 @@ def run_robustness():
     expect_error("ricarica rifiutata con chiamate in coda", rpc.reload_addon, "RuntimeError")
     rpc._drain()
     rpc.stop()
+    rpc.QUEUE_TIMEOUT_S = queue_timeout0
+    rpc.RUN_TIMEOUTS.pop("slow_test_op", None)
+    if addon_server:
+        rpc.start()  # di nuovo il server dell'addon, come prima dei test
 
 
 def run_limits_063():
