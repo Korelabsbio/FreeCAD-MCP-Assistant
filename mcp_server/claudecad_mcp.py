@@ -632,6 +632,24 @@ def edit_text(feature: str, text: str | None = None, size_mm: float | None = Non
     return _out(_call("edit_text", feature, text, size_mm, depth_mm, x, y, offset_mm,
                       angle_deg, font))
 
+@mcp.tool()
+def import_dxf(path: str, plane: str = "XY_Plane", x: float = 0.0, y: float = 0.0,
+               offset_mm: float = 0.0, depth_mm: float = 1.0, mode: str = "emboss",
+               align: str = "center", valign: str = "middle", scale: float = 1.0,
+               width_mm: float | None = None, angle_deg: float = 0.0, mirror: bool = False,
+               label: str | None = None, body: str | None = None) -> str:
+    """Importa i contorni chiusi di un DXF (es. testo convertito in tracciati o un logo
+    esportati da Inkscape, R12 o R14) in uno sketch e li mette in rilievo (mode
+    "emboss", Pad) o incisi ("engrave", Pocket) su un piano d'origine o datum, come
+    add_text. path: assoluto o relativo alla cartella di lavoro (solo lettura).
+    Il disegno e' allineato con align/valign al punto x, y del piano; scale lo scala,
+    oppure width_mm ne fissa la larghezza. offset_mm: quota della faccia; mirror=true
+    per una faccia rivolta dall'altra parte. I tracciati aperti vengono scartati (solo
+    i contorni chiusi diventano solidi; i fori interni, es. nelle lettere, restano fori).
+    Restituisce contorni, tracciati scartati, scala e ingombro reale."""
+    return _out(_call("import_dxf", path, plane, x, y, offset_mm, depth_mm, mode, align,
+                      valign, scale, width_mm, angle_deg, mirror, label, body))
+
 
 # ------------------------------------------------------------ fori
 

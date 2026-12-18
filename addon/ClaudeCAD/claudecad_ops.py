@@ -51,7 +51,7 @@ EXPORTED = [
     "delete_parameter",
     "promote_to_parameters",
     "try_parameters",
-    "thickness", "draft", "loft", "sweep", "helix", "add_text", "edit_text",
+    "thickness", "draft", "loft", "sweep", "helix", "add_text", "edit_text", "import_dxf",
     "revolve",
     "groove",
     "find_edges",
@@ -3044,6 +3044,149 @@ def edit_text(feature, text=None, size_mm=None, depth_mm=None, x=None, y=None, o
             res["warning"] = warn
         return res
     return _transaction(f"modifica testo {feature}", op)
+
+
+# --- import DXF (0.13.0)
+
+def _dxf_source(path):
+    """Percorso di un DXF da leggere: assoluto, oppure relativo alla cartella di lavoro."""
+    if not path:
+        raise ValueError("percorso mancante")
+    p = path if os.path.isabs(path) else os.path.join(_workspace_root(), path)
+    p = os.path.realpath(p)
+    if os.path.splitext(p)[1].lower() != ".dxf":
+        raise ValueError("serve un file .dxf")
+    if not os.path.isfile(p):
+        raise FileNotFoundError(f"file non trovato: {p}")
+    return p
+
+
+def _dxf_edges(path):
+    """Spigoli del DXF letti con l'importatore C++ di FreeCAD in un documento temporaneo."""
+    import Import
+    tmp = App.newDocument("ClaudeCAD_dxf_tmp", hidden=True)
+    try:
+        try:
+            Import.readDXF(path, tmp.Name)
+        except TypeError:
+            Import.readDXF(path)
+        tmp.recompute()
+        edges = []
+        for o in tmp.Objects:
+            sh = getattr(o, "Shape", None)
+            if sh is not None and not sh.isNull():
+                edges.extend(e.copy() for e in sh.Edges)
+        return edges
+    finally:
+        App.closeDocument(tmp.Name)
+
+
+def _edge_to_sketch_geo(e):
+    """Geometria di sketch per uno spigolo piano (z = 0)."""
+    c = _curve(e)
+    if isinstance(c, Part.Line) or isinstance(c, Part.LineSegment):
+        return Part.LineSegment(e.Vertexes[0].Point, e.Vertexes[-1].Point)
+    if isinstance(c, Part.Circle):
+        if e.isClosed():
+            return Part.Circle(c.Center, App.Vector(0, 0, 1), c.Radius)
+        # angoli dai punti estremi, cosi' l'arco e' antiorario attorno a +Z come vuole lo
+        # sketch, qualunque sia l'asse (anche -Z) e l'XAxis del cerchio importato
+        p0, p1 = e.valueAt(e.FirstParameter), e.valueAt(e.LastParameter)
+        if c.Axis.z < 0:
+            p0, p1 = p1, p0
+        a0 = math.atan2(p0.y - c.Center.y, p0.x - c.Center.x)
+        a1 = math.atan2(p1.y - c.Center.y, p1.x - c.Center.x)
+        while a1 <= a0:
+            a1 += 2 * math.pi
+        return Part.ArcOfCircle(Part.Circle(c.Center, App.Vector(0, 0, 1), c.Radius), a0, a1)
+    if isinstance(c, Part.BSplineCurve):
+        b = c.copy()
+        if not (abs(e.FirstParameter - b.FirstParameter) < 1e-12 and abs(e.LastParameter - b.LastParameter) < 1e-12):
+            b.segment(e.FirstParameter, e.LastParameter)
+        return b
+    return e.toNurbs().Edges[0].Curve
+
+
+def import_dxf(path, plane="XY_Plane", x=0.0, y=0.0, offset_mm=0.0, depth_mm=1.0, mode="emboss",
+               align="center", valign="middle", scale=1.0, width_mm=None, angle_deg=0.0,
+               mirror=False, label=None, body=None):
+    """Contorni chiusi di un DXF (es. testo convertito in tracciati e logo esportati da
+    Inkscape) in uno sketch, poi in rilievo (Pad) o inciso (Pocket) su un piano d'origine
+    o datum. Il disegno viene allineato con align/valign al punto x, y; scale lo scala,
+    oppure width_mm fissa la larghezza. I tracciati aperti vengono scartati."""
+    mode = str(mode).lower()
+    if mode not in ("emboss", "engrave"):
+        raise ValueError("mode: 'emboss' (rilievo) o 'engrave' (incisione)")
+    if str(align).lower() not in _HALIGN or str(valign).lower() not in _VALIGN:
+        raise ValueError("align: left, center, right; valign: bottom, middle, top")
+    if float(depth_mm) <= 0 or float(scale) <= 0 or (width_mm is not None and float(width_mm) <= 0):
+        raise ValueError("depth_mm, scale e width_mm devono essere positivi")
+    src = _dxf_source(path)
+
+    def op(doc):
+        b = _default_body(body)
+        support = _text_plane(b, plane)
+        if b.Shape is None or b.Shape.isNull() or not b.Shape.Solids:
+            raise ValueError(f"{b.Name} non ha ancora un solido su cui mettere il disegno")
+        v_before = b.Shape.Volume
+        bb_before = b.Shape.BoundBox
+        edges = _dxf_edges(src)
+        App.setActiveDocument(doc.Name)
+        if not edges:
+            raise ValueError("il DXF non contiene geometria importabile")
+        closed, open_count = [], 0
+        for group in Part.sortEdges(edges):
+            w = Part.Wire(group)
+            if w.isClosed():
+                closed.append(w)
+            else:
+                open_count += 1
+        if not closed:
+            raise ValueError(f"nessun contorno chiuso nel DXF ({open_count} tracciati aperti): "
+                             "in Inkscape converti il testo e i tratti in tracciati chiusi")
+        comp = Part.makeCompound(closed)
+        bb = comp.BoundBox
+        k = float(width_mm) / bb.XLength if width_mm is not None else float(scale)
+        ax = {"left": bb.XMin, "center": (bb.XMin + bb.XMax) / 2, "right": bb.XMax}[str(align).lower()]
+        ay = {"bottom": bb.YMin, "middle": (bb.YMin + bb.YMax) / 2, "top": bb.YMax}[str(valign).lower()]
+        # traslazione e scala uniforme (similitudine): linee e archi restano tali
+        comp = comp.copy()
+        comp.translate(App.Vector(-ax, -ay, -bb.ZMin))
+        if abs(k - 1.0) > 1e-12:
+            comp.scale(k, App.Vector(0, 0, 0))
+        sk = b.newObject("Sketcher::SketchObject", "DXF")
+        sk.Label = f"DXF_{label}" if label else f"DXF_{os.path.splitext(os.path.basename(src))[0]}"
+        sk.AttachmentSupport = support
+        sk.MapMode = "FlatFace"
+        sk.AttachmentOffset = _text_offset(x, y, offset_mm, angle_deg, mirror)
+        geos = [_edge_to_sketch_geo(e) for e in comp.Edges if not e.Degenerated and e.Length > 1e-9]
+        sk.addGeometry(geos, False)
+        kind = "PartDesign::Pad" if mode == "emboss" else "PartDesign::Pocket"
+        f = b.newObject(kind, "RilievoDXF" if mode == "emboss" else "IncisioneDXF")
+        if label:
+            f.Label = label
+        f.Profile = sk
+        f.Length = float(depth_mm)
+        f.Refine = False
+        sk.Visibility = False
+        doc.recompute()
+        if not f.isValid():
+            raise ValueError("il profilo del DXF non genera un solido valido: contorni che si "
+                             "intersecano o sovrapposti (controlla il disegno in Inkscape)")
+        dv, warn = _check_text(doc, b, f, sk, mode, v_before, bb_before)
+        res = _finish(doc, f)
+        cb = comp.BoundBox
+        res["dxf"] = {"file": src, "sketch": sk.Name, "edges": len(geos), "closed_contours": len(closed),
+                      "open_paths_skipped": open_count, "scale": _r(k),
+                      "width_mm": _r(cb.XLength), "height_mm": _r(cb.YLength)}
+        if dv is not None:
+            res["volume_change_mm3"] = _r(dv)
+        if warn:
+            res["warning"] = warn
+        if open_count:
+            res["note"] = f"{open_count} tracciati aperti scartati (solo i contorni chiusi diventano solidi)"
+        return res
+    return _transaction(f"import DXF {os.path.basename(src)} ({'rilievo' if mode == 'emboss' else 'incisione'})", op)
 
 
 # --- allineamento
