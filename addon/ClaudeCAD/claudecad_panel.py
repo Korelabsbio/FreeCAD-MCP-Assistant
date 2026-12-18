@@ -1,12 +1,13 @@
-"""Pannello "Piano ClaudeCAD": mostra il piano del documento attivo come albero.
+""""Piano ClaudeCAD" (ClaudeCAD plan) panel: shows the active document's plan as a tree.
 
-- si aggiorna da solo (controllo ogni 700 ms della revisione del piano e del registro);
-- "Altre operazioni": operazioni di Claude fuori dai passi (registro nel documento);
-- "Fasi precedenti": piani archiviati quando inizia un lavoro nuovo;
-- clic su un passo: seleziona gli oggetti collegati nella vista 3D;
-- menu contestuale: "Annulla da questo passo in poi..." con conferma e
-  "Ripristina i passi annullati" (solo subito dopo un annullamento).
-Il pannello compare in View -> Panels come gli altri pannelli di FreeCAD.
+- updates by itself (checks the plan and log revision every 700 ms);
+- "Altre operazioni" (other operations): Claude's operations outside the steps (log in the document);
+- "Fasi precedenti" (previous phases): plans archived when a new piece of work starts;
+- click on a step: selects the linked objects in the 3D view;
+- context menu: "Annulla da questo passo in poi..." (undo from this step onwards) with
+  confirmation and "Ripristina i passi annullati" (restore rolled-back steps; only right
+  after a rollback).
+The panel appears in View -> Panels like FreeCAD's other panels.
 """
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -69,7 +70,7 @@ class PlanPanel(QtGui.QWidget):
         self.tree.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemClicked.connect(self._select)
-        self._open = {}  # stato aperto/chiuso dei gruppi, mantenuto tra un aggiornamento e l'altro
+        self._open = {}  # open/closed state of the groups, kept from one update to the next
         self.tree.itemExpanded.connect(lambda it: self._remember(it, True))
         self.tree.itemCollapsed.connect(lambda it: self._remember(it, False))
         layout.addWidget(self.tree)
@@ -79,7 +80,7 @@ class PlanPanel(QtGui.QWidget):
         self.timer.timeout.connect(self.refresh)
         self.timer.start(700)
 
-    # ------------------------------------------------------------ dati
+    # ------------------------------------------------------------ data
     def refresh(self, force=False):
         try:
             rev = ops.plan_revision()
@@ -201,7 +202,7 @@ class PlanPanel(QtGui.QWidget):
         setattr(self, key, True)
         return True
 
-    # ------------------------------------------------------------ azioni
+    # ------------------------------------------------------------ actions
     def _step_id(self, item):
         return item.data(0, QtCore.Qt.UserRole) if item else None
 
@@ -241,7 +242,7 @@ class PlanPanel(QtGui.QWidget):
         act_reload = menu.addAction("Ricarica ClaudeCAD (dopo un aggiornamento)")
         chosen = run(self.tree.viewport().mapToGlobal(pos))
         if chosen is act_reload:
-            # dopo la chiusura del menu: la ricarica sostituisce anche questo pannello
+            # after the menu closes: the reload also replaces this panel
             QtCore.QTimer.singleShot(0, _reload_from_menu)
         elif chosen is act_sel:
             self._select(item)
@@ -309,7 +310,7 @@ def _reload_from_menu():
 
 
 def reinstall():
-    """Dopo la ricarica del modulo: sostituisce il contenuto del pannello esistente."""
+    """After reloading the module: replaces the content of the existing panel."""
     global _dock
     mw = Gui.getMainWindow()
     existing = mw.findChild(QtGui.QDockWidget, DOCK_NAME)
@@ -326,7 +327,7 @@ def reinstall():
 
 
 def install():
-    """Crea il pannello agganciato a destra (una sola volta)."""
+    """Creates the panel docked on the right (only once)."""
     global _dock
     mw = Gui.getMainWindow()
     existing = mw.findChild(QtGui.QDockWidget, DOCK_NAME)
@@ -337,7 +338,7 @@ def install():
     _dock.setObjectName(DOCK_NAME)
     _dock.setWidget(PlanPanel(_dock))
     mw.addDockWidget(QtCore.Qt.RightDockWidgetArea, _dock)
-    _dock.hide()  # compare da solo quando il documento attivo ha un piano
+    _dock.hide()  # appears by itself when the active document has a plan
     return _dock
 
 

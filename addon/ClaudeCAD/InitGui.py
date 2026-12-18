@@ -1,5 +1,5 @@
-# ClaudeCAD - avvio automatico del server RPC e del pannello del piano quando la GUI e' pronta.
-# Il percorso della cartella viene aggiunto a sys.path da FreeCAD stesso.
+# ClaudeCAD - automatic start of the RPC server and of the plan panel when the GUI is ready.
+# The folder path is added to sys.path by FreeCAD itself.
 
 def _claudecad_autostart():
     import FreeCAD

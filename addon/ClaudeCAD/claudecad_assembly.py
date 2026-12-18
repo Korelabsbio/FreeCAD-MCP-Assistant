@@ -1,13 +1,13 @@
-"""Assiemi con vincoli (0.7.0), sul modulo Assembly di FreeCAD 1.1.
+"""Assemblies with joints (0.7.0), on FreeCAD 1.1's Assembly module.
 
-Verificato con FreeCAD 1.1.3:
-- i Body entrano nell'assieme come App::Link; i nomi FaceN/EdgeN sono quelli
-  di find_faces/find_edges; la posizione del pezzo e' la Placement del Link;
-- AssemblyObject.solve() puo' restituire 0 anche se un vincolo resta violato:
-  ogni vincolo viene quindi verificato a parte (check_joints);
-- alcuni vincoli fanno crashare FreeCAD dentro il solutore (per esempio
-  Distanza tra due spigoli circolari): ogni vincolo nuovo viene prima provato in
-  un FreeCADCmd separato su una copia del documento (prova preventiva).
+Verified with FreeCAD 1.1.3:
+- Bodies enter the assembly as App::Link; the FaceN/EdgeN names are those
+  of find_faces/find_edges; the part's position is the Link's Placement;
+- AssemblyObject.solve() can return 0 even if a joint stays violated:
+  every joint is therefore verified separately (check_joints);
+- some joints crash FreeCAD inside the solver (for example
+  Distance between two circular edges): every new joint is first tried in
+  a separate FreeCADCmd on a copy of the document (preventive trial).
 """
 import json
 import math
@@ -20,7 +20,7 @@ import FreeCAD as App
 
 
 class _Ops:
-    """Accesso pigro a claudecad_ops (che importa questo modulo alla fine)."""
+    """Lazy access to claudecad_ops (which imports this module at the end)."""
 
     def __getattr__(self, name):
         import claudecad_ops
@@ -38,7 +38,7 @@ DRYRUN_TIMEOUT_S = 120
 DIR = os.path.dirname(os.path.abspath(__file__))
 
 
-# ---------------------------------------------------------------- utilita'
+# ---------------------------------------------------------------- utilities
 
 def _assembly(name=None):
     doc = o._doc()
@@ -66,7 +66,7 @@ def _parts(asm):
 
 
 def _part(asm, name):
-    """Pezzo dell'assieme per nome del Link, etichetta, o nome del Body collegato."""
+    """Assembly part by Link name, label, or name of the linked Body."""
     for x in _parts(asm):
         if name in (x.Name, x.Label) or (x.LinkedObject is not None and
                                           name in (x.LinkedObject.Name, x.LinkedObject.Label)):
@@ -102,17 +102,17 @@ def _value(j, prop):
     return float(getattr(v, "Value", v))
 
 
-# ---------------------------------------------------------------- verifica dei vincoli
+# ---------------------------------------------------------------- joint verification
 
 def check_joint(j):
-    """Verifica geometrica di un vincolo dopo la soluzione. ok: True, False, oppure
-    None se il tipo o la combinazione di riferimenti non e' verificabile."""
+    """Geometric verification of a joint after solving. ok: True, False, or
+    None if the type or the combination of references cannot be verified."""
     import UtilsAssembly
     info = {"joint": j.Name, "label": j.Label, "type": j.JointType}
     try:
         p1 = UtilsAssembly.getJcsGlobalPlc(j.Placement1, j.Reference1)
         p2 = UtilsAssembly.getJcsGlobalPlc(j.Placement2, j.Reference2)
-    except Exception as e:  # riferimenti rotti
+    except Exception as e:  # broken references
         info.update(ok=False, detail=f"riferimenti non validi: {e}")
         return info
     z1 = p1.Rotation.multVec(App.Vector(0, 0, 1))
@@ -120,8 +120,8 @@ def check_joint(j):
     d = p2.Base - p1.Base
     dist = d.Length
     cosz = max(-1.0, min(1.0, z1.dot(z2)))
-    ang = math.acos(abs(cosz))  # 0 = assi paralleli (anche se opposti)
-    off_axis = (d - z1 * d.dot(z1)).Length  # distanza di p2 dall'asse di p1
+    ang = math.acos(abs(cosz))  # 0 = parallel axes (even if opposite)
+    off_axis = (d - z1 * d.dot(z1)).Length  # distance of p2 from p1's axis
     t = j.JointType
     ok, detail = None, ""
     if t in ("Fixed", "Revolute"):
@@ -168,8 +168,8 @@ def check_joints(asm):
 
 
 def violations(doc):
-    """{nome vincolo: dettaglio} dei vincoli violati in tutti gli assiemi del
-    documento; usato dalla diagnosi delle transazioni."""
+    """{joint name: detail} of the violated joints in all the document's
+    assemblies; used by the transaction diagnosis."""
     out = {}
     for a in doc.Objects:
         if a.TypeId != "Assembly::AssemblyObject":
@@ -243,10 +243,10 @@ def _report(asm, code=None):
     return res
 
 
-# ---------------------------------------------------------------- creazione dei vincoli
+# ---------------------------------------------------------------- joint creation
 
 def _make_joint(doc, asm, jtype, part1, ref1, part2, ref2, value):
-    """Crea il vincolo; usata sia in FreeCAD sia nella prova preventiva."""
+    """Creates the joint; used both in FreeCAD and in the preventive trial."""
     import JointObject
     jg = _joint_group(asm)
     j = jg.newObject("App::FeaturePython", jtype)
@@ -293,8 +293,8 @@ _TEST_SIMULATE_CRASH = False
 
 
 def _solve(asm):
-    """Punto unico di chiamata del solutore (i test lo sostituiscono per simulare esiti)."""
-    return asm.solve()  # i test lo attivano per verificare il rilevamento dei crash
+    """Single call point of the solver (the tests replace it to simulate outcomes)."""
+    return asm.solve()  # the tests enable it to verify crash detection
 
 
 def _freecadcmd():
@@ -307,8 +307,8 @@ def _freecadcmd():
 
 
 def _dry_run(doc, asm, jtype, part1, ref1, part2, ref2, value):
-    """Prova il vincolo in un FreeCADCmd separato su una copia del documento.
-    Restituisce (esito, dettagli); esito: 'ok', 'crash', 'violated', 'error',
+    """Tries the joint in a separate FreeCADCmd on a copy of the document.
+    Returns (outcome, details); outcome: 'ok', 'crash', 'violated', 'error',
     'unavailable'."""
     exe = _freecadcmd()
     if exe is None:
@@ -328,7 +328,7 @@ def _dry_run(doc, asm, jtype, part1, ref1, part2, ref2, value):
     env = dict(os.environ, CLAUDECAD_DRYRUN=os.path.join(work, "spec.json"))
     t0 = time.time()
     try:
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows: niente console
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows: no console
         proc = subprocess.run([exe, script], env=env, capture_output=True, text=True,
                               timeout=DRYRUN_TIMEOUT_S, creationflags=flags)
         rc = proc.returncode
@@ -361,7 +361,7 @@ def _dry_run(doc, asm, jtype, part1, ref1, part2, ref2, value):
     return "ok", {"seconds": dt, "solver_code": out.get("code")}
 
 
-# ---------------------------------------------------------------- strumenti
+# ---------------------------------------------------------------- tools
 
 def create_assembly(label="Assieme"):
     def op(doc):
@@ -374,8 +374,8 @@ def create_assembly(label="Assieme"):
 
 
 def add_part(body, label=None, assembly=None):
-    """Collega un Body all'assieme. Il Link prende la posizione attuale del Body;
-    il Body originale viene nascosto (il Link lo mostra nella posizione d'assieme)."""
+    """Links a Body to the assembly. The Link takes the Body's current position;
+    the original Body is hidden (the Link shows it in the assembly position)."""
     asm = _assembly(assembly)
     b = o._obj(body)
     if b.TypeId != "PartDesign::Body":
@@ -388,7 +388,7 @@ def add_part(body, label=None, assembly=None):
         link = asm.newObject("App::Link", b.Name + "_L")
         link.LinkedObject = b
         link.Placement = b.Placement
-        # le etichette devono essere uniche nel documento: il Body ha gia' la sua
+        # labels must be unique in the document: the Body already has its own
         link.Label = label or f"{b.Label}_{n + 1}"
         b.Visibility = False
         doc.recompute()
@@ -418,7 +418,7 @@ def ground_part(part, assembly=None):
     return o._transaction(f"fissa {part}", op)
 
 
-# combinazioni note per far crashare il solutore di FreeCAD 1.1.3
+# combinations known to crash FreeCAD 1.1.3's solver
 _KNOWN_CRASH = {("Distance", "edge-circle", "edge-circle")}
 
 
@@ -443,9 +443,9 @@ def _ref_kind(part, ref):
 
 def add_joint(type, part1, ref1, part2, ref2, value=None, label=None, assembly=None,
               skip_dry_run=False):
-    """Vincolo tra due pezzi. ref1/ref2: FaceN, EdgeN, VertexN del Body (come in
-    find_faces/find_edges). value: distanza (mm) o angolo (gradi) per Distance e
-    Angle; puo' essere il nome di un parametro o un'espressione sui parametri."""
+    """Joint between two parts. ref1/ref2: FaceN, EdgeN, VertexN of the Body (as in
+    find_faces/find_edges). value: distance (mm) or angle (degrees) for Distance and
+    Angle; can be the name of a parameter or an expression on the parameters."""
     if type not in JOINT_TYPES:
         raise ValueError(f"tipo '{type}' non ammesso: {', '.join(JOINT_TYPES)}")
     asm = _assembly(assembly)
@@ -496,8 +496,8 @@ def add_joint(type, part1, ref1, part2, ref2, value=None, label=None, assembly=N
                 f"({', '.join(c['label'] for c in rep['violated'])})",
                 {"rolled_back": True, "violated": rep["violated"]})
         if code != 0 and not (mine and mine[0].get("ok") is True):
-            # osservato su Windows (FreeCAD 1.1.3): Distance tra cerchi esterni, il
-            # solutore fallisce (codice -1) e il vincolo non e' verificabile
+            # observed on Windows (FreeCAD 1.1.3): Distance between outer circles, the
+            # solver fails (code -1) and the joint cannot be verified
             raise o.ModelError(
                 f"vincolo {type} annullato: il solutore non ha trovato una soluzione "
                 f"(codice {code}) e il vincolo non si puo' verificare geometricamente. "
@@ -517,17 +517,17 @@ def add_joint(type, part1, ref1, part2, ref2, value=None, label=None, assembly=N
     return res
 
 
-# ---------------------------------------------------------------- movimento dei vincoli (0.10.0)
+# ---------------------------------------------------------------- joint motion (0.10.0)
 #
-# Verificato su FreeCAD 1.1.3 (Linux):
-# - spostando il pezzo mobile E tutti i pezzi a valle lungo il grado di liberta' del
-#   vincolo e poi risolvendo, l'assieme resta nella posizione voluta; spostando solo
-#   il pezzo mobile il solutore lo riporta indietro verso i pezzi fissati a lui;
-# - asm.solve() NON applica i limiti del vincolo (EnableAngleMin, LengthMax, ...): con
-#   limite 60 gradi una posizione a 100 e' accettata con codice 0. I limiti sono
-#   quindi controllati qui;
-# - i vincoli meccanici (Gears, Belt, RackPinion, Screw) non accoppiano i movimenti
-#   con asm.solve(): la ruota condotta resta ferma. Non sono esposti.
+# Verified on FreeCAD 1.1.3 (Linux):
+# - moving the moving part AND all downstream parts along the joint's degree of
+#   freedom and then solving, the assembly stays in the intended position; moving only
+#   the moving part, the solver pulls it back towards the parts fixed to it;
+# - asm.solve() does NOT enforce the joint limits (EnableAngleMin, LengthMax, ...): with
+#   a 60 degree limit a position at 100 is accepted with code 0. The limits are
+#   therefore checked here;
+# - mechanical joints (Gears, Belt, RackPinion, Screw) do not couple the motions
+#   with asm.solve(): the driven gear stays still. They are not exposed.
 
 DRIVABLE = {"Revolute": ("angle",), "Slider": ("distance",), "Cylindrical": ("distance", "angle")}
 UNIT = {"angle": "deg", "distance": "mm"}
@@ -551,8 +551,8 @@ def _jcs(j):
 
 
 def _joint_position(j):
-    """Posizione del pezzo 2 rispetto al pezzo 1 lungo i gradi di liberta' del vincolo:
-    angolo attorno all'asse (gradi) e/o distanza lungo l'asse (mm)."""
+    """Position of part 2 relative to part 1 along the joint's degrees of freedom:
+    angle around the axis (degrees) and/or distance along the axis (mm)."""
     kinds = DRIVABLE.get(j.JointType)
     if not kinds:
         return None
@@ -592,10 +592,10 @@ def _joint_parts(j):
 
 
 def _moving_side(asm, j):
-    """Pezzi che si muovono guidando il vincolo. Restituisce (pezzi, verso, anello):
-    verso +1 se si muove il lato del pezzo 2, -1 se si muove il lato del pezzo 1
-    (quando il pezzo 2 e' dal lato fisso); anello=True se i due lati sono collegati
-    anche da altri vincoli (catena chiusa)."""
+    """Parts that move when driving the joint. Returns (parts, direction, loop):
+    direction +1 if part 2's side moves, -1 if part 1's side moves
+    (when part 2 is on the fixed side); loop=True if the two sides are also
+    connected by other joints (closed chain)."""
     part1, part2 = _joint_parts(j)
     adj = {}
     for k in _joints(asm):
@@ -630,8 +630,8 @@ def _moving_side(asm, j):
 
 
 def _apply_delta(j, kind, parts, sign, delta, base):
-    """Sposta i pezzi di delta lungo il grado di liberta', partendo da base
-    ({nome: Placement})."""
+    """Moves the parts by delta along the degree of freedom, starting from base
+    ({name: Placement})."""
     p1, _ = _jcs(j)
     z = p1.Rotation.multVec(App.Vector(0, 0, 1))
     if kind == "angle":
@@ -678,14 +678,14 @@ def _clearance(pairs):
 
 def drive_joint(joint, value=None, start=None, end=None, steps=12, motion=None, keep=None,
                 clearance=False, assembly=None):
-    """Muove un vincolo Revolute (gradi), Slider (mm) o Cylindrical (motion: 'distance'
-    o 'angle') e controlla le collisioni.
-    - value: porta il vincolo a quella posizione e la mantiene (keep=False per provare
-      soltanto);
-    - start, end, steps: percorre l'intervallo a passi e alla fine torna alla posizione
-      di partenza (keep=True per restare su end). Riporta per ogni passo interferenze
-      nuove, la prima collisione (affinata per bisezione) e il tratto libero.
-    Le posizioni sono assolute: la posizione attuale e' in get_assembly."""
+    """Moves a Revolute (degrees), Slider (mm) or Cylindrical (motion: 'distance'
+    or 'angle') joint and checks for collisions.
+    - value: brings the joint to that position and keeps it (keep=False to just
+      try);
+    - start, end, steps: travels the range in steps and at the end returns to the
+      starting position (keep=True to stay at end). Reports for each step the new
+      interferences, the first collision (refined by bisection) and the free travel.
+    Positions are absolute: the current position is in get_assembly."""
     asm = _assembly(assembly)
     j = _joint(asm, joint)
     kinds = DRIVABLE.get(j.JointType)
@@ -724,10 +724,10 @@ def drive_joint(joint, value=None, start=None, end=None, steps=12, motion=None, 
 
     def go(target):
         delta = _ang_diff(target, pos0) if kind == "angle" else target - pos0
-        for p in _parts(asm):  # si riparte sempre dalla posizione iniziale: niente derive
+        for p in _parts(asm):  # always restart from the initial position: no drift
             p.Placement = base[p.Name]
         _apply_delta(j, kind, parts, sign, delta, base)
-        for c in chain:  # vincoli accoppiati (couple_joints): stesso istante, rapporto fisso
+        for c in chain:  # coupled joints (couple_joints): same instant, fixed ratio
             _apply_delta(c["joint"], c["kind"], c["parts"], c["sign"], delta * c["factor"], base)
         code = _solve(asm)
         got = _joint_position(j)[kind]
@@ -756,7 +756,7 @@ def drive_joint(joint, value=None, start=None, end=None, steps=12, motion=None, 
             rows.append(row)
             if col and first is None:
                 first = {"target": o._r(t), "collisions": col}
-                if last_free is not None:  # affina il punto di primo contatto
+                if last_free is not None:  # refine the point of first contact
                     lo, hi = last_free, t
                     for _ in range(BISECT_STEPS):
                         mid = (lo + hi) / 2.0
@@ -825,10 +825,10 @@ def drive_joint(joint, value=None, start=None, end=None, steps=12, motion=None, 
 
 
 def set_joint_limits(joint, min=None, max=None, motion=None, assembly=None):
-    """Limiti di corsa di un vincolo Revolute (gradi), Slider (mm) o Cylindrical (motion
-    'distance' o 'angle'). min/max: numero, nome di un parametro o espressione; None
-    toglie quel limite. I limiti sono rispettati da drive_joint; il solutore di
-    FreeCAD 1.1.3 non li applica quando risolve."""
+    """Travel limits of a Revolute (degrees), Slider (mm) or Cylindrical (motion
+    'distance' or 'angle') joint. min/max: number, parameter name or expression; None
+    removes that limit. The limits are enforced by drive_joint; FreeCAD 1.1.3's
+    solver does not apply them when solving."""
     asm = _assembly(assembly)
     j = _joint(asm, joint)
     kinds = DRIVABLE.get(j.JointType)
@@ -869,12 +869,12 @@ def set_joint_limits(joint, min=None, max=None, motion=None, assembly=None):
     return o._transaction(f"limiti {j.Label}", op)
 
 
-# ---------------------------------------------------------------- vincoli accoppiati (0.11.0)
+# ---------------------------------------------------------------- coupled joints (0.11.0)
 #
-# Il solutore di FreeCAD 1.1.3 non accoppia i vincoli meccanici (Gears, Belt...): il
-# rapporto e' applicato da drive_joint. Sul vincolo condotto restano due proprieta'
-# (salvate nel file): ClaudeCADCoupledTo (vincolo motore) e ClaudeCADRatio (posizioni
-# del condotto per unita' di posizione del motore).
+# FreeCAD 1.1.3's solver does not couple mechanical joints (Gears, Belt...): the
+# ratio is applied by drive_joint. Two properties stay on the driven joint
+# (saved in the file): ClaudeCADCoupledTo (driving joint) and ClaudeCADRatio (positions
+# of the driven joint per unit of position of the driver).
 
 def _coupled(asm, driver):
     out = []
@@ -886,7 +886,7 @@ def _coupled(asm, driver):
 
 
 def _coupled_chain(asm, j, driver_parts):
-    """Vincoli accoppiati a j, anche a catena (j -> k -> l), con il fattore complessivo."""
+    """Joints coupled to j, also in chains (j -> k -> l), with the overall factor."""
     chain, todo, seen = [], [(j, 1.0)], {j.Name}
     used = {p.Name for p in driver_parts}
     while todo:
@@ -912,7 +912,7 @@ def _coupled_chain(asm, j, driver_parts):
 
 
 def _pairs_groups(asm, groups):
-    """Coppie da controllare: ogni pezzo che si muove con tutti i pezzi fuori dal suo gruppo."""
+    """Pairs to check: every moving part against all the parts outside its group."""
     out, seen = [], set()
     for g in groups:
         names = {p.Name for p in g}
@@ -930,8 +930,8 @@ def _pairs_groups(asm, groups):
 
 
 def _rotation_rate(j, part):
-    """Variazione della posizione angolare di j quando part ruota di +1 grado attorno a
-    +Z globale (sul proprio asse). Misurata, non dedotta dalle convenzioni."""
+    """Change of j's angular position when part rotates by +1 degree around
+    global +Z (on its own axis). Measured, not deduced from conventions."""
     pos0 = _joint_position(j)["angle"]
     pl = part.Placement
     try:
@@ -944,7 +944,7 @@ def _rotation_rate(j, part):
 
 
 def _gear_of(asm, j):
-    """(Link, dati della ruota) del pezzo di j che porta una ruota creata con add_gear."""
+    """(Link, gear data) of j's part that carries a gear created with add_gear."""
     import claudecad_gears as cg
     for p in _joint_parts(j):
         if p is not None and p.TypeId == "App::Link" and p.LinkedObject is not None:
@@ -955,11 +955,11 @@ def _gear_of(asm, j):
 
 
 def couple_joints(driven, driver, ratio=None, remove=False, assembly=None):
-    """Accoppia il vincolo driven al vincolo driver: drive_joint su driver muove anche
-    driven, con driven = ratio x driver (posizioni dei vincoli). ratio=None: calcolato
-    dalle ruote dentate (add_gear) dei due vincoli Revolute: -z1/z2 tra ruote esterne,
-    +z1/z2 con una corona interna, con il segno corretto per gli assi e i versi dei
-    vincoli. remove=True toglie l'accoppiamento."""
+    """Couples the driven joint to the driver joint: drive_joint on driver also moves
+    driven, with driven = ratio x driver (joint positions). ratio=None: computed
+    from the gears (add_gear) of the two Revolute joints: -z1/z2 between external gears,
+    +z1/z2 with an internal ring gear, with the correct sign for the joints' axes and
+    directions. remove=True removes the coupling."""
     asm = _assembly(assembly)
     jd, jm = _joint(asm, driven), _joint(asm, driver)
     if jd.Name == jm.Name:
@@ -987,7 +987,7 @@ def couple_joints(driven, driver, ratio=None, remove=False, assembly=None):
         ratio = float(ratio)
         if ratio == 0:
             raise ValueError("ratio non puo' essere 0 (per togliere l'accoppiamento usa remove=true)")
-        # niente cicli: driver non deve dipendere gia' da driven
+        # no cycles: driver must not already depend on driven
         cur, seen = jm, set()
         while cur is not None and cur.Name not in seen:
             seen.add(cur.Name)
@@ -1011,8 +1011,8 @@ def couple_joints(driven, driver, ratio=None, remove=False, assembly=None):
 
 
 def rotation_hint(link, rotate_deg):
-    """Per una ruota in un assieme: vincolo Revolute che la ruota sul proprio asse e
-    posizione del vincolo che la porta a ruotare di rotate_deg."""
+    """For a gear in an assembly: the Revolute joint that rotates it on its own axis and
+    the joint position that makes it rotate by rotate_deg."""
     asm = next((a for a in link.InList if a.TypeId == "Assembly::AssemblyObject"), None)
     if asm is None:
         return None
@@ -1027,10 +1027,10 @@ def rotation_hint(link, rotate_deg):
     return None
 
 
-# ---------------------------------------------------------------- cancellazione (0.11.1)
+# ---------------------------------------------------------------- deletion (0.11.1)
 
 def _any_joint(asm, name):
-    """Vincolo o fissaggio (GroundedJoint) per nome o etichetta."""
+    """Joint or grounding (GroundedJoint) by name or label."""
     for j in _joint_group(asm).Group:
         if name in (j.Name, j.Label):
             return j
@@ -1050,7 +1050,7 @@ def _joint_info(j):
 def _remove_joints(doc, asm, joints):
     names = {j.Name for j in joints}
     uncoupled = []
-    for k in _joints(asm):  # accoppiamenti che usavano i vincoli eliminati
+    for k in _joints(asm):  # couplings that used the deleted joints
         link = getattr(k, "ClaudeCADCoupledTo", None)
         if k.Name not in names and link is not None and link.Name in names:
             k.ClaudeCADCoupledTo = None
@@ -1062,9 +1062,9 @@ def _remove_joints(doc, asm, joints):
 
 
 def delete_joints(joints, assembly=None):
-    """Elimina vincoli dell'assieme, compresi i fissaggi (Grounded). Toglie gli
-    accoppiamenti di couple_joints che li usavano, risolve di nuovo e riporta i pezzi
-    rimasti liberi."""
+    """Deletes assembly joints, including groundings (Grounded). Removes the
+    couple_joints couplings that used them, solves again and reports the parts
+    left free."""
     asm = _assembly(assembly)
     if isinstance(joints, str):
         joints = [joints]
@@ -1089,9 +1089,9 @@ def delete_joints(joints, assembly=None):
 
 
 def remove_part(part, with_joints=False, assembly=None):
-    """Toglie un pezzo (Link) dall'assieme. Se ha vincoli li elenca e rifiuta, salvo
-    with_joints=True (eliminati anche quelli). Il Body resta nel documento e torna
-    visibile se nessun altro pezzo lo usa."""
+    """Removes a part (Link) from the assembly. If it has joints, lists them and refuses, unless
+    with_joints=True (those are deleted too). The Body stays in the document and becomes
+    visible again if no other part uses it."""
     asm = _assembly(assembly)
     p = _part(asm, part)
     used = []
@@ -1133,7 +1133,7 @@ def remove_part(part, with_joints=False, assembly=None):
 
 
 def _eval_expr(doc, expr):
-    """Valore numerico (mm o gradi) di un'espressione sui parametri."""
+    """Numeric value (mm or degrees) of an expression on the parameters."""
     sh = o._sheet(doc)
     if sh is None:
         raise ValueError("nessun foglio Parametri nel documento")

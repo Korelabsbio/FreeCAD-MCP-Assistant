@@ -1,18 +1,18 @@
-"""Ruote dentate a evolvente con la ruota di Part Design (0.11.0).
+"""Involute gears with the Part Design gear (0.11.0).
 
-Usa PartDesign InvoluteGear (Mod/PartDesign/InvoluteGearFeature.py, incluso in FreeCAD):
-nessun addon esterno. Comportamenti verificati su FreeCAD 1.1.3:
-- il profilo e' un unico contorno chiuso, valido anche con spostamento di profilo;
-  per la dentatura interna e' il contorno della cavita' dentata;
-- AdditiveHelix con il profilo della ruota e asse Z da' una ruota elicoidale valida
-  (volume = area del profilo x altezza); l'elica destra (LeftHanded=False) ruota il
-  profilo in senso antiorario salendo; due eliche opposte da meta' altezza danno una
-  ruota a spina di pesce valida, in un solido unico;
-- ProfileShiftCoefficient negativo assottiglia i denti esterni; per la dentatura interna
-  un coefficiente positivo allarga la cavita' (denti piu' sottili).
+Uses PartDesign InvoluteGear (Mod/PartDesign/InvoluteGearFeature.py, included in FreeCAD):
+no external addon. Behaviour verified on FreeCAD 1.1.3:
+- the profile is a single closed outline, valid also with profile shift;
+  for internal teeth it is the outline of the toothed cavity;
+- AdditiveHelix with the gear profile and Z axis gives a valid helical gear
+  (volume = profile area x height); the right-hand helix (LeftHanded=False) rotates the
+  profile counter-clockwise going up; two opposite helices from mid-height give a
+  valid herringbone gear, in a single solid;
+- a negative ProfileShiftCoefficient thins external teeth; for internal teeth
+  a positive coefficient widens the cavity (thinner teeth).
 
-Ogni ruota sta in un Body proprio, centrata sull'origine del Body, con l'asse lungo Z:
-posizione e fase si impostano con il Placement del Body (gear_pair).
+Each gear lives in its own Body, centred on the Body's origin, with its axis along Z:
+position and phase are set with the Body's Placement (gear_pair).
 """
 import math
 
@@ -26,7 +26,7 @@ BISECT = 14
 AREA_EPS = 1e-6
 
 
-# ---------------------------------------------------------------- lettura delle ruote
+# ---------------------------------------------------------------- reading the gears
 
 def _is_gear_profile(x):
     return type(getattr(x, "Proxy", None)).__name__ == GEAR_PROXY
@@ -38,7 +38,7 @@ def _profiles(body):
 
 
 def gear_info(body):
-    """Dati della ruota contenuta nel Body, o None."""
+    """Data of the gear contained in the Body, or None."""
     profs = _profiles(body)
     if not profs:
         return None
@@ -81,8 +81,8 @@ def _prof_of(f):
 
 
 def _gear_body(name):
-    """(oggetto che porta la ruota, dati). L'oggetto e' il Body o, in un assieme, il
-    suo Link: posizione e solido sono quelli dell'oggetto."""
+    """(object carrying the gear, data). The object is the Body or, in an assembly, its
+    Link: position and solid are those of the object."""
     h = o._obj(name)
     b = h
     if h.TypeId == "App::Link" and h.LinkedObject is not None:
@@ -96,7 +96,7 @@ def _gear_body(name):
     return h, info
 
 
-# ---------------------------------------------------------------- creazione
+# ---------------------------------------------------------------- creation
 
 def _undercut_limit(alpha_deg, shift):
     return 2.0 * (1.0 - shift) / math.sin(math.radians(alpha_deg)) ** 2
@@ -105,17 +105,17 @@ def _undercut_limit(alpha_deg, shift):
 def add_gear(teeth, module, thickness_mm, pressure_angle_deg=20.0, internal=False, rim_mm=5.0,
              bore_mm=None, hex_mm=None, profile_shift=0.0, helix_angle_deg=0.0,
              herringbone=False, left_handed=False, label=None, body=None):
-    """Ruota dentata a evolvente (ISO, senza correzione salvo profile_shift) in un Body
-    vuoto, centrata sull'origine del Body e con l'asse lungo Z, dalla faccia z=0 a
+    """Involute gear (ISO, uncorrected unless profile_shift) in an empty Body,
+    centred on the Body's origin and with its axis along Z, from face z=0 to
     z=thickness_mm.
-    - internal=True: corona a dentatura interna con anello esterno spesso rim_mm oltre
-      il cerchio di piede.
-    - bore_mm: foro centrale tondo; hex_mm: foro esagonale (misura sui piatti).
-    - profile_shift: coefficiente di spostamento di profilo x (FreeCAD
-      ProfileShiftCoefficient). Esterne: negativo = denti piu' sottili (gioco);
-      interne: positivo = denti piu' sottili.
-    - helix_angle_deg > 0: denti elicoidali (left_handed per il verso); herringbone=True:
-      spina di pesce, la prima meta' con il verso indicato e la seconda opposta."""
+    - internal=True: internal ring gear with an outer ring rim_mm thick beyond
+      the root circle.
+    - bore_mm: round central bore; hex_mm: hexagonal bore (across flats).
+    - profile_shift: profile shift coefficient x (FreeCAD
+      ProfileShiftCoefficient). External: negative = thinner teeth (backlash);
+      internal: positive = thinner teeth.
+    - helix_angle_deg > 0: helical teeth (left_handed for the hand); herringbone=True:
+      herringbone, the first half with the given hand and the second opposite."""
     import InvoluteGearFeature as IG
     z, m = int(teeth), float(module)
     if z < 6 or z > 400:
@@ -262,15 +262,15 @@ def add_gear(teeth, module, thickness_mm, pressure_angle_deg=20.0, internal=Fals
     return o._transaction(f"{kind} z={z} m={m}", op)
 
 
-# ---------------------------------------------------------------- ingranamento
+# ---------------------------------------------------------------- meshing
 
 def _local_section(body, info):
-    """Faccia 2D della ruota nel sistema del suo Body (piano della faccia inferiore)."""
+    """2D face of the gear in its Body's coordinate system (plane of the bottom face)."""
     return _section(body, info, App.Placement())
 
 
 def _section(body, info, pl=None):
-    """Faccia 2D della ruota sul piano z della faccia inferiore, in coordinate globali."""
+    """2D face of the gear on the z plane of the bottom face, in global coordinates."""
     import Part
     p = o._obj(info["profile"])
     face = Part.Face(p.Shape.Wires[0])
@@ -338,25 +338,25 @@ def _overlap(f1, f2_local, c2, theta):
 
 
 def _clip(face, center, radius):
-    """Parte della faccia entro un disco: il contatto avviene solo li', e con le
-    corone (decine di denti) il calcolo diventa molto piu' rapido."""
+    """Part of the face within a disc: contact only happens there, and with
+    ring gears (tens of teeth) the computation becomes much faster."""
     import Part
     disk = Part.Face(Part.Wire(Part.makeCircle(radius, center)))
     return face.common(disk)
 
 
 def _phase_window(b1, i1, b2, i2, c2, theta0=0.0):
-    """Intervallo di rotazioni di b2 (gradi, attorno al suo centro) senza
-    sovrapposizione con b1, nel periodo di un passo vicino a theta0."""
+    """Interval of rotations of b2 (degrees, around its centre) without
+    overlap with b1, within one pitch period near theta0."""
     period = 360.0 / i2["teeth"]
     m = i1["module"]
     f1 = _section(b1, i1)
     f2_local = _local_section(b2, i2)
     c1 = b1.Placement.Base
     z0 = f1.BoundBox.ZMin
-    if i1["internal"]:  # corona fissa: conta solo la zona attorno alla ruota b2
+    if i1["internal"]:  # fixed ring gear: only the zone around gear b2 counts
         f1 = _clip(f1, App.Vector(c2.x, c2.y, z0), i2["tip_diameter_mm"] / 2 + 2 * m)
-    if i2["internal"]:  # corona che ruota: zona attorno a b1 nel sistema della corona, con margine
+    if i2["internal"]:  # rotating ring gear: zone around b1 in the ring gear's frame, with a margin
         r_far = i2["root_diameter_mm"] / 2
         margin = r_far * math.radians(period) + 2 * m
         q = App.Placement(c2, App.Rotation(App.Vector(0, 0, 1), theta0)).inverse().multVec(
@@ -370,7 +370,7 @@ def _phase_window(b1, i1, b2, i2, c2, theta0=0.0):
     if not any(free):
         return None, (f"nessuna posizione senza compenetrazione (minimo {o._r(min(ov))} mm^2): "
                       "denti troppo spessi per l'interasse, aumenta il gioco (profile_shift)")
-    # intervallo libero piu' lungo, anche a cavallo del bordo del periodo
+    # longest free interval, also across the edge of the period
     n = len(free) - 1
     best, cur = None, None
     for k in range(2 * n):
@@ -407,12 +407,12 @@ def _norm(a, period):
 
 
 def gear_pair(gear1, gear2, angle_deg=0.0, place=True):
-    """Ingranamento di due ruote (Body creati con add_gear).
-    place=True: sposta gear2 all'interasse corretto, nella direzione angle_deg dal centro
-    di gear1 al centro di gear2 (per una corona che contiene gear1: dalla ruota al centro
-    della corona), e ne sceglie la rotazione al centro del gioco; place=False: verifica le
-    posizioni attuali. Riporta interasse, rapporto, gioco misurato (backlash) e
-    distanza minima tra i fianchi, interferenze del solido."""
+    """Meshing of two gears (Bodies created with add_gear).
+    place=True: moves gear2 to the correct centre distance, in direction angle_deg from the centre
+    of gear1 to the centre of gear2 (for a ring gear containing gear1: from the gear to the centre
+    of the ring gear), and picks its rotation at the centre of the backlash; place=False: checks the
+    current positions. Reports centre distance, ratio, measured backlash and
+    minimum distance between the flanks, solid interferences."""
     b1, i1 = _gear_body(gear1)
     b2, i2 = _gear_body(gear2)
     if b1.Name == b2.Name:

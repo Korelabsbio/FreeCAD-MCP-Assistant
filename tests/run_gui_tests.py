@@ -1,13 +1,13 @@
-"""Test di ClaudeCAD dentro la GUI di FreeCAD (anche viste esplose, PDF, screenshot).
+"""ClaudeCAD tests inside FreeCAD's GUI (including exploded views, PDF, screenshots).
 
-Uso (Windows):
+Usage (Windows):
     "C:\\Program Files\\FreeCAD 26.3\\bin\\freecad.exe" C:\\dev\\claude-cad\\tests\\run_gui_tests.py
 
-FreeCAD si apre, esegue tests/run_tests.py dopo che l'interfaccia e' pronta, scrive il
-risultato nel file indicato da CLAUDECAD_GUI_RESULT (default: claudecad_gui_tests.txt
-nella cartella temporanea) e si chiude da solo con codice 0 (tutti superati) o 1.
-Non lavora sui tuoi documenti: i test creano documenti propri in una cartella
-temporanea. Non usare FreeCAD mentre i test girano (circa 10 minuti).
+FreeCAD opens, runs tests/run_tests.py once the interface is ready, writes the
+result to the file given by CLAUDECAD_GUI_RESULT (default: claudecad_gui_tests.txt
+in the temporary folder) and closes by itself with exit code 0 (all passed) or 1.
+It does not work on your documents: the tests create their own documents in a
+temporary folder. Do not use FreeCAD while the tests run (about 10 minutes).
 """
 import os
 import runpy
@@ -31,7 +31,7 @@ def _main():
         import FreeCAD
         print("FreeCAD " + " ".join(str(x) for x in FreeCAD.Version()[:4]) + " (GUI)")
         runpy.run_path(os.path.join(HERE, "run_tests.py"), run_name="__main__")
-    except SystemExit as e:  # run_tests termina con os._exit; qui solo per sicurezza
+    except SystemExit as e:  # run_tests ends with os._exit; this is just a safeguard
         code = int(e.code or 0)
     except Exception:
         buf.write(traceback.format_exc())

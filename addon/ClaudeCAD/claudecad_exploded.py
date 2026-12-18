@@ -1,13 +1,13 @@
-"""Viste esplose (0.11.2).
+"""Exploded views (0.11.2).
 
-Usa gli oggetti nativi del workbench Assembly di FreeCAD 1.1 (CommandCreateView):
-la vista esplosa sta nel gruppo "Exploded Views" dell'assieme, ogni spostamento e'
-un oggetto "Move" (tipo Normal o Radial) e la vista si modifica anche a mano con
-doppio clic. Il modulo CommandCreateView si importa solo con la GUI.
+Uses the native objects of FreeCAD 1.1's Assembly workbench (CommandCreateView):
+the exploded view lives in the assembly's "Exploded Views" group, each offset is
+a "Move" object (type Normal or Radial) and the view can also be edited by hand with
+a double-click. The CommandCreateView module can only be imported with the GUI.
 
-L'assieme resta sempre montato: la configurazione esplosa si calcola senza spostare
-i pezzi (getExplodedShape / _calculateExplodedPlacements di FreeCAD); screenshot la
-applica solo per il tempo della foto, in una transazione annullata.
+The assembly always stays assembled: the exploded configuration is computed without moving
+the parts (FreeCAD's getExplodedShape / _calculateExplodedPlacements); screenshot
+applies it only for the time of the capture, in a transaction that is then aborted.
 """
 import json
 import math
@@ -20,8 +20,8 @@ import claudecad_ops as o
 LABEL_MODES = ("numero", "nome", "numero_nome", "nessuna")
 LABELS_PROP = "ClaudeCADLabels"
 SPEC_PROP = "ClaudeCADMove"
-VOL_TOL = 1e-3      # mm3: compenetrazione minima segnalata
-RANGE_TOL = 1e-3    # mm: pezzi alla stessa quota lungo l'asse
+VOL_TOL = 1e-3      # mm3: minimum interpenetration reported
+RANGE_TOL = 1e-3    # mm: parts at the same height along the axis
 AXES = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1),
         "-X": (-1, 0, 0), "-Y": (0, -1, 0), "-Z": (0, 0, -1)}
 
@@ -71,7 +71,7 @@ def _view(name=None, assembly=None):
     if not _is_view(v):
         raise ValueError(f"'{name}' non e' una vista esplosa")
     asm = v.Proxy.getAssembly(v)
-    if asm is None:  # la vista sta nel ViewGroup, figlio dell'assieme
+    if asm is None:  # the view lives in the ViewGroup, a child of the assembly
         asm = next((a for g in v.InList for a in g.InList
                     if a.isDerivedFrom("Assembly::AssemblyObject")), None)
     if asm is None:
@@ -97,10 +97,10 @@ def _size(asm):
     return UA.getComAndSize(asm)
 
 
-# ------------------------------------------------------------ configurazione esplosa
+# ------------------------------------------------------------ exploded configuration
 
 def _exploded(asm, v):
-    """{nome Link: forma nella configurazione esplosa} e segmenti di esplosione."""
+    """{Link name: shape in the exploded configuration} and explosion segments."""
     final, lines = v.Proxy._calculateExplodedPlacements(v)
     by_name = {k.Name: plc for k, plc in final.items()}
     shapes = {}
@@ -125,8 +125,8 @@ def _common(a, b):
 
 
 def _interferences(asm, shapes, moved):
-    """Compenetrazioni nella configurazione esplosa, escluse quelle gia' presenti
-    nell'assieme montato tra pezzi che non si sono mossi l'uno rispetto all'altro."""
+    """Interpenetrations in the exploded configuration, excluding those already present
+    in the assembled state between parts that did not move relative to each other."""
     parts = {p.Name: p for p in ca._parts(asm) if p.Name in shapes}
     names = sorted(parts)
     out = []
@@ -163,11 +163,11 @@ def _bb_out(bb):
         "size": [o._r(bb.XLength), o._r(bb.YLength), o._r(bb.ZLength)]}
 
 
-# ------------------------------------------------------------ etichette
+# ------------------------------------------------------------ labels
 
 def _label_texts(asm, labels):
-    """{nome Link: testo}. labels: modo (numero, nome, numero_nome, nessuna) o
-    dizionario {pezzo o Body: testo}."""
+    """{Link name: text}. labels: mode (numero, nome, numero_nome, nessuna) or
+    dictionary {part or Body: text}."""
     items = ca.bill_of_materials(asm.Name)["items"]
     num = {it["body"]: it["item"] for it in items}
     parts = [p for p in ca._parts(asm) if p.LinkedObject is not None]
@@ -208,7 +208,7 @@ def _set_labels(v, texts):
     setattr(v, LABELS_PROP, texts)
 
 
-# ------------------------------------------------------------ spostamenti
+# ------------------------------------------------------------ offsets
 
 def _vec(x, what):
     try:
@@ -262,7 +262,7 @@ def _add_move(doc, asm, v, m):
             raise ValueError("radial: fattore positivo (1 = ogni pezzo si allontana dal centro "
                              "dell'assieme della sua distanza dal centro)")
         _, size = _size(asm)
-        # FreeCAD: spostamento = (centro pezzo - centro assieme) * 4 * |Base| / diagonale
+        # FreeCAD: offset = (part centre - assembly centre) * 4 * |Base| / diagonal
         plc = App.Placement(App.Vector(k * size / 4.0, 0, 0), App.Rotation())
         return _make_step(doc, asm, v, parts, "Radial", plc, {"parts": [p.Label for p in parts],
                                                               "radial": k})
@@ -275,11 +275,11 @@ def _add_move(doc, asm, v, m):
         ang = float(rot.get("angle_deg", 0))
         if rot.get("center") is not None:
             c = _vec(rot["center"], "rotate.center")
-        else:  # centro dei pezzi dove si trovano dopo gli spostamenti precedenti
+        else:  # centre of the parts where they are after the previous offsets
             shapes, _, _ = _exploded(asm, v)
             bb = _bbox({p.Name: shapes[p.Name] for p in parts if p.Name in shapes})
             c = bb.Center if bb is not None else App.Vector()
-        # prima la rotazione attorno al centro, poi la traslazione
+        # rotation around the centre first, then translation
         plc = plc.multiply(App.Placement(App.Vector(), App.Rotation(axis, ang), c))
         spec["rotate"] = {"axis": [o._r(axis.x), o._r(axis.y), o._r(axis.z)], "angle_deg": ang,
                           "center": [o._r(c.x), o._r(c.y), o._r(c.z)]}
@@ -296,9 +296,9 @@ def _range(shape, axis):
 
 
 def _auto_moves(asm, auto):
-    """Spostamenti automatici lungo un asse: il pezzo fisso resta fermo, gli altri si
-    impilano sopra (o sotto) con il gioco indicato. Le copie dello stesso Body alla
-    stessa quota (per esempio tre satelliti) si muovono insieme."""
+    """Automatic offsets along an axis: the grounded part stays still, the others
+    stack above (or below) it with the given gap. Copies of the same Body at the
+    same height (for example three planets) move together."""
     if not isinstance(auto, dict):
         raise ValueError("auto: {'axis': 'Z', 'gap_mm': 10, 'fixed': pezzo (facoltativo)}")
     axis = _axis(auto.get("axis", "Z"))
@@ -346,7 +346,7 @@ def _auto_moves(asm, auto):
     return moves, [p.Label for p in fixed]
 
 
-# ------------------------------------------------------------ resoconto
+# ------------------------------------------------------------ report
 
 def _step_info(asm, st, size):
     info = {"step": st.Name, "type": st.MoveType, "parts": [p.Label for p in _step_parts(asm, st)]}
@@ -358,7 +358,7 @@ def _step_info(asm, st, size):
             pass
     if st.MoveType == "Radial":
         info["radial"] = o._r(4.0 * st.MovementTransform.Base.Length / size) if size else None
-    elif "translate" not in info:  # creato a mano nel pannello di FreeCAD
+    elif "translate" not in info:  # created by hand in FreeCAD's panel
         b = st.MovementTransform.Base
         r = st.MovementTransform.Rotation
         info["movement"] = {"base": [o._r(b.x), o._r(b.y), o._r(b.z)],
@@ -401,14 +401,14 @@ def _report(asm, v):
     return res
 
 
-# ------------------------------------------------------------ comandi
+# ------------------------------------------------------------ commands
 
 def create_exploded_view(assembly=None, moves=None, auto=None, labels="numero", label=None):
-    """Vista esplosa nativa di FreeCAD. moves: [{'parts': [...], 'translate': [x,y,z],
-    'rotate': {'axis', 'angle_deg', 'center'}} | {'parts': [...], 'radial': fattore}],
-    applicati in ordine. auto: {'axis': 'Z', 'gap_mm': 10, 'fixed': pezzo}: spostamenti
-    calcolati, eseguiti prima di moves. labels: numero | nome | numero_nome | nessuna |
-    {pezzo o Body: testo}. L'assieme resta montato."""
+    """Native FreeCAD exploded view. moves: [{'parts': [...], 'translate': [x,y,z],
+    'rotate': {'axis', 'angle_deg', 'center'}} | {'parts': [...], 'radial': factor}],
+    applied in order. auto: {'axis': 'Z', 'gap_mm': 10, 'fixed': part}: computed
+    offsets, executed before moves. labels: numero | nome | numero_nome | nessuna |
+    {part or Body: text}. The assembly stays assembled."""
     CV, UA = _modules()
     asm = ca._assembly(assembly)
     if not [p for p in ca._parts(asm) if not p.Shape.isNull()]:
@@ -449,7 +449,7 @@ def get_exploded_view(view=None, assembly=None):
 
 
 def list_exploded_views(asm):
-    """Per get_assembly: elenco breve, senza calcoli (anche senza GUI)."""
+    """For get_assembly: short list, without computations (also without GUI)."""
     out = []
     vg = _view_group(asm)
     for x in (vg.Group if vg is not None else []):
@@ -461,9 +461,9 @@ def list_exploded_views(asm):
 
 def edit_exploded_view(view=None, add_moves=None, remove_steps=None, auto=None, labels=None,
                        assembly=None):
-    """Modifica una vista esplosa. remove_steps: nomi degli spostamenti o numeri (da 1).
-    auto: sostituisce tutti gli spostamenti con quelli automatici. add_moves: aggiunti in
-    coda. labels: come in create_exploded_view."""
+    """Edits an exploded view. remove_steps: offset names or numbers (from 1).
+    auto: replaces all offsets with the automatic ones. add_moves: appended at
+    the end. labels: as in create_exploded_view."""
     asm, v = _view(view, assembly)
     if not (add_moves or remove_steps or auto or labels is not None):
         raise ValueError("niente da modificare: add_moves, remove_steps, auto o labels")
@@ -485,7 +485,7 @@ def edit_exploded_view(view=None, add_moves=None, remove_steps=None, auto=None, 
                 drop.append(hit)
     auto_moves, fixed = ([], [])
     texts = _label_texts(asm, labels) if labels is not None else None
-    if isinstance(labels, dict):  # un dizionario aggiorna solo i pezzi indicati
+    if isinstance(labels, dict):  # a dictionary updates only the given parts
         texts = {**labels_of(v), **texts}
 
     def op(doc):
@@ -513,8 +513,8 @@ def edit_exploded_view(view=None, add_moves=None, remove_steps=None, auto=None, 
 
 
 def drop_part(doc, asm, part):
-    """Per remove_part: toglie il pezzo dagli spostamenti e dalle etichette; gli
-    spostamenti rimasti vuoti vengono eliminati."""
+    """For remove_part: removes the part from the offsets and labels; offsets
+    left empty are deleted."""
     removed = []
     vg = _view_group(asm)
     for v in (vg.Group if vg is not None else []):
@@ -544,10 +544,10 @@ def drop_part(doc, asm, part):
     return removed
 
 
-# ------------------------------------------------------------ esplosione temporanea
+# ------------------------------------------------------------ temporary explosion
 
 def _label_point(shape, center):
-    """Punto sulla superficie del pezzo vicino al centro del suo ingombro."""
+    """Point on the part's surface near the centre of its bounding box."""
     import Part
     c = shape.BoundBox.Center
     try:
@@ -558,9 +558,9 @@ def _label_point(shape, center):
 
 
 def _make_labels(asm, v, shapes, rot):
-    """Etichette di annotazione (App::AnnotationLabel: testo sempre rivolto verso lo
-    schermo, con linea di richiamo fino al pezzo). Il testo sta di lato al pezzo, dalla
-    parte opposta al centro dell'assieme rispetto alla camera (rot)."""
+    """Annotation labels (App::AnnotationLabel: text always facing the
+    screen, with a leader line to the part). The text sits beside the part, on the
+    side opposite the assembly centre as seen from the camera (rot)."""
     texts = labels_of(v)
     if not texts:
         return []
@@ -598,10 +598,10 @@ CAMERAS = {"isometric": "viewIsometric", "front": "viewFront", "top": "viewTop",
 
 
 def with_exploded(view, fn, show_labels=True, camera="isometric"):
-    """Esegue fn con l'assieme esploso (spostamenti, linee ed etichette) e lo rimonta.
-    I simboli dei vincoli, che restano nella posizione montata, sono nascosti.
-    Tutto avviene in una transazione annullata: nessuna traccia nell'undo, nel log ne'
-    nelle modifiche del documento."""
+    """Runs fn with the assembly exploded (offsets, lines and labels) and reassembles it.
+    Joint symbols, which stay in the assembled position, are hidden.
+    Everything happens in a transaction that is then aborted: no trace in undo, in the log
+    or in the document's modifications."""
     import FreeCADGui as Gui
     asm, v = _view(view)
     doc = asm.Document
@@ -640,7 +640,7 @@ def with_exploded(view, fn, show_labels=True, camera="isometric"):
 
 
 def exploded_placements(view):
-    """Per la tavola: {nome Link: forma esplosa} e testi delle etichette."""
+    """For the drawing: {Link name: exploded shape} and label texts."""
     asm, v = _view(view)
     shapes, _, _ = _exploded(asm, v)
     return asm, v, shapes, labels_of(v)

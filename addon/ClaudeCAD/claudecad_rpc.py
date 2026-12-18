@@ -1,22 +1,22 @@
-"""Server XML-RPC locale con esecuzione sul thread principale di Qt.
+"""Local XML-RPC server with execution on the Qt main thread.
 
-Le richieste arrivano su thread di rete (un thread per richiesta); ogni chiamata
-viene messa in coda ed eseguita dal thread principale tramite un QTimer, perche'
-documento e GUI di FreeCAD non sono thread-safe.
+Requests arrive on network threads (one thread per request); each call is
+queued and executed by the main thread through a QTimer, because FreeCAD's
+document and GUI are not thread-safe.
 
-Due limiti di tempo distinti:
-- attesa in coda: se FreeCAD non inizia l'operazione entro QUEUE_TIMEOUT_S la
-  chiamata viene annullata davvero (non verra' eseguita dopo);
-- esecuzione: limite di sicurezza RUN_TIMEOUT_S; oltre, la risposta dice "ancora in
-  esecuzione" con un numero di chiamata e il risultato si legge con
+Two separate time limits:
+- queue wait: if FreeCAD does not start the operation within QUEUE_TIMEOUT_S the
+  call is really cancelled (it will not be executed later);
+- execution: safety limit RUN_TIMEOUT_S; beyond it, the response says "still
+  running" with a call number and the result is read with
   status(call_id, wait_s).
-Il limite di circa 60 s dell'app Claude e' gestito dal server MCP (processo
-separato), perche' durante un ricalcolo lungo FreeCAD esegue C++ senza rilasciare
-il lock di Python e questo modulo non puo' rispondere finche' non ha finito.
+The Claude app's limit of about 60 s is handled by the MCP server (a separate
+process), because during a long recompute FreeCAD runs C++ without releasing
+the Python lock and this module cannot respond until it has finished.
 
-status e addon_version rispondono dal thread di rete, anche con FreeCAD occupato.
-Questo modulo non viene ricaricato da reload_addon: le sue modifiche richiedono
-il riavvio di FreeCAD.
+status and addon_version respond from the network thread, even with FreeCAD busy.
+This module is not reloaded by reload_addon: changes to it require
+restarting FreeCAD.
 """
 import collections
 import hashlib
@@ -36,10 +36,10 @@ import FreeCAD as App
 HOST = "127.0.0.1"
 PORT = 9877
 QUEUE_TIMEOUT_S = 10.0
-RUN_TIMEOUT_S = 900.0     # limite di sicurezza (il limite verso l'app sta nel server MCP)
-MAX_WAIT_S = 25.0         # attesa massima di status(call_id, wait_s)
-RUN_TIMEOUTS = {}         # eccezioni per nome (usate dai test)
-SLOW_LOG_S = 5.0          # operazioni piu' lunghe: scritte nella Report view
+RUN_TIMEOUT_S = 900.0     # safety limit (the limit towards the app is in the MCP server)
+MAX_WAIT_S = 25.0         # maximum wait of status(call_id, wait_s)
+RUN_TIMEOUTS = {}         # exceptions by name (used by the tests)
+SLOW_LOG_S = 5.0          # longer operations: written to the Report view
 HEARTBEAT_STALE_S = 2.0
 HISTORY = 10
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -49,8 +49,8 @@ _queue = queue.Queue()
 _lock = threading.Lock()
 _ids = itertools.count(1)
 _state = {"current": None, "heartbeat": time.time(), "busy_since": None}
-_history = collections.deque(maxlen=HISTORY)   # chiamate concluse (riassunto)
-_late = collections.OrderedDict()              # chiamate oltre il limite, per call_id
+_history = collections.deque(maxlen=HISTORY)   # completed calls (summary)
+_late = collections.OrderedDict()              # calls beyond the limit, by call_id
 _server = None
 _thread = None
 _timer = None
@@ -105,7 +105,7 @@ def _summary(c):
 
 
 def _drain():
-    """Eseguito sul thread principale (QTimer): segna il battito e svuota la coda."""
+    """Run on the main thread (QTimer): updates the heartbeat and drains the queue."""
     _state["heartbeat"] = time.time()
     while True:
         try:
@@ -113,7 +113,7 @@ def _drain():
         except queue.Empty:
             return
         with _lock:
-            if c.state != "queued":  # annullata per attesa troppo lunga
+            if c.state != "queued":  # cancelled because the wait was too long
                 continue
             c.state = "running"
             c.started = time.time()
@@ -121,7 +121,7 @@ def _drain():
         c.started_ev.set()
         try:
             c.result = c.fn(*c.args)
-        except Exception as e:  # l'errore torna al client come dato, non come crash
+        except Exception as e:  # the error goes back to the client as data, not as a crash
             c.result = _error_result(e)
         finally:
             with _lock:
@@ -140,7 +140,7 @@ def _drain():
 
 
 def submit(name, fn, args, queue_timeout=None, run_limit=None):
-    """Mette in coda una chiamata e aspetta il risultato con i due limiti."""
+    """Queues a call and waits for the result with the two limits."""
     c = _Call(name, fn, args)
     _queue.put(c)
     qt = QUEUE_TIMEOUT_S if queue_timeout is None else queue_timeout
@@ -160,7 +160,7 @@ def submit(name, fn, args, queue_timeout=None, run_limit=None):
                     "status": status()}
         c.started_ev.wait()
     rl = run_timeout(name) if run_limit is None else run_limit
-    remaining = rl - (time.time() - c.queued)  # il tempo in coda conta nel limite
+    remaining = rl - (time.time() - c.queued)  # time spent in the queue counts towards the limit
     if not c.done_ev.wait(max(remaining, 0.0)):
         with _lock:
             if c.state != "done":
@@ -187,8 +187,8 @@ def _busy_text():
 
 
 def status(call_id=None, wait_s=0):
-    """Dal thread di rete: non passa dalla coda. Con call_id e wait_s aspetta fino
-    a wait_s secondi (massimo MAX_WAIT_S) che la chiamata finisca."""
+    """From the network thread: does not go through the queue. With call_id and wait_s waits up
+    to wait_s seconds (at most MAX_WAIT_S) for the call to finish."""
     if call_id is not None and wait_s:
         c = _late.get(int(call_id))
         if c is not None:
@@ -230,8 +230,8 @@ def addon_version():
 
 
 def _in_main(name):
-    """Funzione registrata nel server: chiama la versione corrente di ops.name
-    (dopo una ricarica usa automaticamente il codice nuovo)."""
+    """Function registered in the server: calls the current version of ops.name
+    (after a reload it automatically uses the new code)."""
     def wrapper(*args):
         ops = sys.modules["claudecad_ops"]
         fn = getattr(ops, name, None)
@@ -264,8 +264,8 @@ def _file_hash(name):
 
 
 def reload_addon():
-    """Ricarica operazioni, tavole e pannello senza riavviare FreeCAD.
-    Va eseguita sul thread principale (dalla coda o dal menu del pannello)."""
+    """Reloads operations, drawings and panel without restarting FreeCAD.
+    Must run on the main thread (from the queue or from the panel menu)."""
     with _lock:
         others = _queue.qsize()
         cur = _state["current"]
@@ -311,7 +311,7 @@ def start(host=HOST, port=PORT, use_timer=True):
         App.Console.PrintMessage(f"ClaudeCAD: RPC gia' attivo su {host}:{port}\n")
         return
     import claudecad_ops as ops
-    ops.reload_addon = reload_addon  # esposto anche come operazione dell'addon
+    ops.reload_addon = reload_addon  # also exposed as an addon operation
     _rpc_hash = _file_hash("claudecad_rpc.py")
     _server = _ThreadingServer((host, port), allow_none=True, logRequests=False)
     _register(ops)

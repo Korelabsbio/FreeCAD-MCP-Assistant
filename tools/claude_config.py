@@ -1,13 +1,13 @@
-"""Aggiunge, aggiorna o rimuove il server 'claudecad' in claude_desktop_config.json.
+"""Adds, updates or removes the 'claudecad' server in claude_desktop_config.json.
 
-Uso (chiamato da install.ps1 con il Python dell'ambiente virtuale):
+Usage (called by install.ps1 with the virtual environment's Python):
     python claude_config.py add    <config.json> <python.exe> <claudecad_mcp.py> [--dry-run]
     python claude_config.py remove <config.json> [--dry-run]
 
-Il file deve esistere: senza --create non viene mai creato.
+The file must exist: without --create it is never created.
 
-Conserva tutto il resto del file (preferenze dell'app) e ne fa una copia
-di backup prima di scrivere. Scrive UTF-8 senza BOM.
+Keeps all the rest of the file (app preferences) and makes a backup copy
+before writing. Writes UTF-8 without BOM.
 """
 import json
 import os
@@ -71,7 +71,7 @@ def main(argv):
             print("configurazione dell'app Claude gia' aggiornata")
             return 0
         servers[NAME] = entry
-        # mcpServers in testa, il resto invariato e nello stesso ordine
+        # mcpServers first, the rest unchanged and in the same order
         new = {"mcpServers": servers}
         new.update({k: v for k, v in data.items() if k != "mcpServers"})
         save(path, new, dry)

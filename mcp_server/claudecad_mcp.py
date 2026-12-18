@@ -1,4 +1,4 @@
-"""Server MCP (stdio) che inoltra le chiamate all'addon ClaudeCAD in FreeCAD."""
+"""MCP server (stdio) that forwards calls to the ClaudeCAD addon in FreeCAD."""
 import base64
 import json
 import os
@@ -93,30 +93,30 @@ mcp = _Server(
 )
 
 
-# L'app Claude smette di aspettare uno strumento dopo circa 60 s (non
-# configurabile, e oltre i 30 s non e' affidabile). Non basta un limite dentro
-# FreeCAD: durante un ricalcolo lungo (per esempio una vista con molte quote)
-# FreeCAD esegue codice C++ senza rilasciare il lock di Python, e l'addon non
-# puo' rispondere a nulla finche' non ha finito. Per questo il limite sta qui, nel
-# server MCP, che e' un processo separato: ogni chiamata parte in un thread; se
-# entro RESPOND_S non e' finita, lo strumento risponde subito "running" con un
-# ticket e la chiamata prosegue; status(ticket) ne legge il risultato.
+# The Claude app stops waiting for a tool after about 60 s (not
+# configurable, and beyond 30 s it is not reliable). A limit inside
+# FreeCAD is not enough: during a long recompute (for example a view with many dimensions)
+# FreeCAD runs C++ code without releasing the Python lock, and the addon
+# cannot respond to anything until it has finished. This is why the limit is here, in the
+# MCP server, which is a separate process: each call starts in a thread; if
+# it has not finished within RESPOND_S, the tool immediately responds "running" with a
+# ticket and the call goes on; status(ticket) reads its result.
 import concurrent.futures  # noqa: E402
 import itertools  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 
-RESPOND_S = 30.0        # risposta allo strumento entro questo tempo
-TICKET_WAIT_S = 25.0    # attesa massima di status(ticket)
-DIRECT = ("status", "addon_version", "ping")  # rispondono senza passare dalla coda
-_tickets = {}           # ticket -> (nome, future, inizio)
+RESPOND_S = 30.0        # response to the tool within this time
+TICKET_WAIT_S = 25.0    # maximum wait of status(ticket)
+DIRECT = ("status", "addon_version", "ping")  # they respond without going through the queue
+_tickets = {}           # ticket -> (name, future, start)
 _ticket_ids = itertools.count(1)
 _tickets_lock = threading.Lock()
 
 
 def _submit(fn, *args):
-    """Come un ThreadPoolExecutor, ma con thread daemon: una chiamata rimasta appesa
-    a FreeCAD non impedisce la chiusura del server MCP."""
+    """Like a ThreadPoolExecutor, but with daemon threads: a call left hanging
+    on FreeCAD does not prevent the MCP server from closing."""
     fut = concurrent.futures.Future()
 
     def run():
@@ -154,8 +154,8 @@ def _vkey(v):
 
 
 def _addon_version():
-    """Versione dell'addon caricato. Dalla 0.6.2 risponde senza passare dalla coda;
-    con addon precedenti si usa version() (in coda)."""
+    """Version of the loaded addon. Since 0.6.2 it responds without going through the queue;
+    with older addons version() is used (queued)."""
     try:
         return _rpc("addon_version").addon_version()
     except xmlrpc.client.Fault:
@@ -166,9 +166,9 @@ def _addon_version():
 
 
 def _check_version():
-    """Prima di ogni chiamata (costa un'andata e ritorno locale): l'addon puo' essere
-    stato ricaricato dal pannello con una versione diversa. None se va bene o se
-    FreeCAD e' troppo occupato per rispondere (la chiamata andra' comunque in coda)."""
+    """Before each call (it costs a local round trip): the addon may have been
+    reloaded from the panel with a different version. None if all is well or if
+    FreeCAD is too busy to respond (the call will go into the queue anyway)."""
     try:
         addon = _addon_version()
     except TimeoutError:
@@ -188,7 +188,7 @@ def _check_version():
 
 
 def _errors(name, fn):
-    """Esegue fn traducendo gli errori di comunicazione in risultati."""
+    """Runs fn translating communication errors into results."""
     try:
         return fn()
     except ConnectionRefusedError:
@@ -233,12 +233,12 @@ def _out(res):
     return json.dumps(res, ensure_ascii=False, indent=1)
 
 
-# ------------------------------------------------------------ stato
+# ------------------------------------------------------------ state
 
 @mcp.tool()
 def version() -> str:
-    """Versioni di server MCP, addon e FreeCAD; cartella di lavoro dove si puo'
-    salvare/esportare. Le versioni di server e addon devono coincidere."""
+    """Versions of MCP server, addon and FreeCAD; working folder where files can be
+    saved/exported. The server and addon versions must match."""
     res = _call("version")
     if isinstance(res, dict):
         res["server"] = VERSION
@@ -250,21 +250,21 @@ def version() -> str:
 
 @mcp.tool()
 def get_state() -> str:
-    """Albero del documento attivo: body, feature con parametri (tipo, lunghezza,
-    SideType, Reversed), sketch con DoF e quote nominate, piani datum, volumi,
-    file associato e modifiche non salvate."""
+    """Tree of the active document: bodies, features with parameters (type, length,
+    SideType, Reversed), sketches with DoF and named dimensions, datum planes, volumes,
+    associated file and unsaved changes."""
     return _out(_call("get_state"))
 
 
 @mcp.tool()
 def new_document(name: str = "Claude") -> str:
-    """Crea un nuovo documento FreeCAD e lo rende attivo."""
+    """Creates a new FreeCAD document and makes it active."""
     return _out(_call("new_document", name))
 
 
 @mcp.tool()
 def create_body(label: str = "Body") -> str:
-    """Crea un PartDesign Body nel documento attivo."""
+    """Creates a PartDesign Body in the active document."""
     return _out(_call("create_body", label))
 
 
@@ -272,9 +272,9 @@ def create_body(label: str = "Body") -> str:
 def create_datum_plane(body: str, base: str = "XY_Plane", offset_mm: float = 0.0,
                        rot_x_deg: float = 0.0, rot_y_deg: float = 0.0,
                        label: str | None = None) -> str:
-    """Crea un piano datum nel body. base: XY_Plane, XZ_Plane, YZ_Plane o un altro
-    piano datum. offset_mm lungo la normale della base; rotazioni attorno agli assi
-    locali X e Y della base. Usalo come appoggio per gli sketch."""
+    """Creates a datum plane in the body. base: XY_Plane, XZ_Plane, YZ_Plane or another
+    datum plane. offset_mm along the base's normal; rotations around the base's local
+    X and Y axes. Use it as a support for sketches."""
     return _out(_call("create_datum_plane", body, base, offset_mm, rot_x_deg, rot_y_deg, label))
 
 
@@ -283,72 +283,72 @@ def create_datum_plane(body: str, base: str = "XY_Plane", offset_mm: float = 0.0
 @mcp.tool()
 def create_sketch(body: str, plane: str = "XY_Plane", offset_mm: float = 0.0,
                   label: str | None = None) -> str:
-    """Crea uno sketch nel body. plane: XY_Plane, XZ_Plane, YZ_Plane o il nome
-    di un piano datum. offset_mm sposta lo sketch lungo la normale del piano."""
+    """Creates a sketch in the body. plane: XY_Plane, XZ_Plane, YZ_Plane or the name
+    of a datum plane. offset_mm moves the sketch along the plane's normal."""
     return _out(_call("create_sketch", body, plane, offset_mm, label))
 
 
 @mcp.tool()
 def add_geometry(sketch: str, items: list[dict]) -> str:
-    """Aggiunge geometria (coordinate in mm nel piano dello sketch).
-    Elementi:
+    """Adds geometry (coordinates in mm in the sketch plane).
+    Elements:
       {"type":"line","p1":[x,y],"p2":[x,y]}
       {"type":"circle","center":[x,y],"r":R}
       {"type":"arc","center":[x,y],"r":R,"start_deg":a,"end_deg":b}
       {"type":"point","p":[x,y]}
-    Chiave opzionale "construction": true. Restituisce id e stato del solver."""
+    Optional key "construction": true. Returns ids and solver state."""
     return _out(_call("add_geometry", sketch, items))
 
 
 @mcp.tool()
 def add_constraints(sketch: str, items: list[dict]) -> str:
-    """Aggiunge vincoli. Ogni elemento: {"type": str, "args": [int...],
-    "value": float|null, "name": str|null}. Gli args seguono Sketcher.Constraint:
-    geoId e posId (1=inizio, 2=fine, 3=centro). geoId -1 = asse orizzontale
-    (con posId 1 = origine), -2 = asse verticale. Distanze in mm, Angle in gradi.
-    Esempi: {"type":"Coincident","args":[0,2,1,1]},
+    """Adds constraints. Each element: {"type": str, "args": [int...],
+    "value": float|null, "name": str|null}. The args follow Sketcher.Constraint:
+    geoId and posId (1=start, 2=end, 3=centre). geoId -1 = horizontal axis
+    (with posId 1 = origin), -2 = vertical axis. Distances in mm, Angle in degrees.
+    Examples: {"type":"Coincident","args":[0,2,1,1]},
             {"type":"Horizontal","args":[0]},
-            {"type":"DistanceX","args":[0,1,0,2],"value":40,"name":"larghezza"},
-            {"type":"Radius","args":[4],"value":3,"name":"r_foro"}."""
+            {"type":"DistanceX","args":[0,1,0,2],"value":40,"name":"width"},
+            {"type":"Radius","args":[4],"value":3,"name":"r_hole"}."""
     return _out(_call("add_constraints", sketch, items))
 
 
 @mcp.tool()
 def set_datum(sketch: str, constraint: str, value: float, allow_errors: bool = False) -> str:
-    """Cambia il valore di un vincolo dimensionale, per nome (es. "larghezza")
-    o per indice ("3"). mm per le distanze, gradi per Angle.
-    Se la modifica rende non valido il modello viene annullata (rolled_back);
-    allow_errors=true la mantiene (stato intermedio voluto)."""
+    """Changes the value of a dimensional constraint, by name (e.g. "width")
+    or by index ("3"). mm for distances, degrees for Angle.
+    If the change makes the model invalid it is rolled back (rolled_back);
+    allow_errors=true keeps it (intended intermediate state)."""
     return _out(_call("set_datum", sketch, constraint, value, allow_errors))
 
 
 @mcp.tool()
 def delete_constraints(sketch: str, constraints: list[str]) -> str:
-    """Elimina vincoli per nome o indice. Dopo l'eliminazione gli indici cambiano:
-    rileggi quelli nello stato restituito."""
+    """Deletes constraints by name or index. After deletion the indices change:
+    reread them in the returned state."""
     return _out(_call("delete_constraints", sketch, constraints))
 
 
 @mcp.tool()
 def delete_geometry(sketch: str, ids: list[int]) -> str:
-    """Elimina geometrie per indice. FreeCAD elimina anche i vincoli che le usano;
-    gli indici rimasti cambiano: rileggi lo stato restituito."""
+    """Deletes geometry by index. FreeCAD also deletes the constraints that use it;
+    the remaining indices change: reread the returned state."""
     return _out(_call("delete_geometry", sketch, ids))
 
 
 @mcp.tool()
 def sketch_status(sketch: str) -> str:
-    """Stato del solver: DoF, vincoli in conflitto/ridondanti/malformati, vertici
-    aperti, geometria con coordinate, vincoli con nomi e valori, quote nominate."""
+    """Solver state: DoF, conflicting/redundant/malformed constraints, open
+    vertices, geometry with coordinates, constraints with names and values, named dimensions."""
     return _out(_call("sketch_status", sketch))
 
 
-# ------------------------------------------------------------ feature
+# ------------------------------------------------------------ features
 
 @mcp.tool()
 def pad(sketch: str, length_mm: float, symmetric: bool = False,
         reversed: bool = False, label: str | None = None) -> str:
-    """Estrude lo sketch (PartDesign Pad). symmetric: meta' lunghezza per lato."""
+    """Extrudes the sketch (PartDesign Pad). symmetric: half the length on each side."""
     return _out(_call("pad", sketch, length_mm, symmetric, reversed, label))
 
 
@@ -356,10 +356,10 @@ def pad(sketch: str, length_mm: float, symmetric: bool = False,
 def pocket(sketch: str, length_mm: float | None = None, mode: str = "length",
            symmetric: bool = False, reversed: bool = False,
            label: str | None = None) -> str:
-    """Asporta materiale (PartDesign Pocket). mode: "length" (serve length_mm)
-    o "through_all" (passante). Asporta nel verso opposto alla normale dello
-    sketch: usa reversed=true se il materiale e' dall'altra parte, oppure
-    symmetric=true per entrambi i versi."""
+    """Removes material (PartDesign Pocket). mode: "length" (needs length_mm)
+    or "through_all" (through). Cuts in the direction opposite to the sketch
+    normal: use reversed=true if the material is on the other side, or
+    symmetric=true for both directions."""
     return _out(_call("pocket", sketch, length_mm, mode, symmetric, reversed, label))
 
 
@@ -367,41 +367,41 @@ def pocket(sketch: str, length_mm: float | None = None, mode: str = "length",
 def edit_feature(feature: str, length_mm: float | None = None, mode: str | None = None,
                  symmetric: bool | None = None, reversed: bool | None = None,
                  allow_errors: bool = False) -> str:
-    """Modifica un Pad o Pocket esistente; i parametri omessi restano invariati.
-    Restituisce i parametri prima e dopo. Se la modifica rende non valido il
-    modello viene annullata; allow_errors=true la mantiene."""
+    """Modifies an existing Pad or Pocket; omitted parameters stay unchanged.
+    Returns the parameters before and after. If the change makes the
+    model invalid it is rolled back; allow_errors=true keeps it."""
     return _out(_call("edit_feature", feature, length_mm, mode, symmetric, reversed,
                       allow_errors))
 
 
 @mcp.tool()
 def recompute() -> str:
-    """Ricalcola il documento e restituisce le feature in errore con il messaggio."""
+    """Recomputes the document and returns the features in error with their message."""
     return _out(_call("recompute"))
 
 
 @mcp.tool()
 def undo(steps: int = 1) -> str:
-    """Annulla gli ultimi passi. Ogni operazione di Claude e' una sola transazione."""
+    """Undoes the last steps. Each Claude operation is a single transaction."""
     return _out(_call("undo", steps))
 
 
-# ------------------------------------------------------------ file
+# ------------------------------------------------------------ files
 
 @mcp.tool()
 def save_document(path: str | None = None, overwrite: bool = False) -> str:
-    """Salva il documento (.FCStd). path relativo alla cartella di lavoro
-    (es. "staffe/staffa_L.FCStd"); senza path salva sul file gia' associato.
-    Non sovrascrive file esistenti senza overwrite=true."""
+    """Saves the document (.FCStd). path relative to the working folder
+    (e.g. "brackets/bracket_L.FCStd"); without path it saves to the file already associated.
+    Does not overwrite existing files without overwrite=true."""
     return _out(_call("save_document", path, overwrite))
 
 
 @mcp.tool()
 def export(path: str, objects: list[str] | None = None, overwrite: bool = False,
            stl_tolerance_mm: float = 0.05) -> str:
-    """Esporta in STEP (.step/.stp) o STL (.stl) secondo l'estensione. path relativo
-    alla cartella di lavoro. Di default esporta tutti i Body. Non sovrascrive file
-    esistenti senza overwrite=true."""
+    """Exports to STEP (.step/.stp) or STL (.stl) according to the extension. path relative
+    to the working folder. By default exports all Bodies. Does not overwrite existing
+    files without overwrite=true."""
     return _out(_call("export", path, objects, overwrite, stl_tolerance_mm))
 
 
@@ -409,123 +409,123 @@ def export(path: str, objects: list[str] | None = None, overwrite: bool = False,
 def screenshot(view: str = "isometric", target: str | None = None,
                width: int = 800, height: int = 600, exploded: str | None = None,
                labels: bool = True):
-    """Immagine della vista 3D. view: isometric, front, top, right, sketch
-    (per 'sketch' indicare target = nome dello sketch), page (immagine di una tavola
-    TechDraw: target = nome della pagina; conta solo width).
-    exploded: nome di una vista esplosa ("" = l'unica dell'assieme): l'assieme viene
-    esploso solo per la foto, con linee di esplosione ed etichette (labels=false per
-    toglierle), e rimontato; nessuna modifica al documento."""
+    """Image of the 3D view. view: isometric, front, top, right, sketch
+    (for 'sketch' give target = sketch name), page (image of a TechDraw
+    drawing: target = page name; only width counts).
+    exploded: name of an exploded view ("" = the assembly's only one): the assembly is
+    exploded only for the capture, with explosion lines and labels (labels=false to
+    remove them), and reassembled; no change to the document."""
     res = _call("screenshot", view, target, width, height, exploded, labels)
     if not res.get("ok"):
         return _out(res)
     return Image(data=base64.b64decode(res["png_base64"]), format="png")
 
 
-# ------------------------------------------------------------ parametri
+# ------------------------------------------------------------ parameters
 
 @mcp.tool()
 def set_parameter(name: str, value: float, unit: str = "mm",
                   description: str | None = None, allow_errors: bool = False) -> str:
-    """Crea o aggiorna un parametro nel foglio Parametri e ricalcola il modello.
-    unit: "mm", "deg" o "" (numero puro). Restituisce valore precedente e nuovo,
-    quote che lo usano, errori e volumi aggiornati. E' il modo per cambiare una
-    quota collegata. Se il nuovo valore rende non valido il modello la modifica
-    viene annullata (rolled_back, con errori e causa probabile); allow_errors=true
-    la mantiene, per esempio quando due parametri vanno cambiati in sequenza."""
+    """Creates or updates a parameter in the Parametri sheet and recomputes the model.
+    unit: "mm", "deg" or "" (pure number). Returns the previous and new value,
+    dimensions using it, errors and updated volumes. It is the way to change a
+    linked dimension. If the new value makes the model invalid the change
+    is rolled back (rolled_back, with errors and probable cause); allow_errors=true
+    keeps it, for example when two parameters must be changed in sequence."""
     return _out(_call("set_parameter", name, value, unit, description, allow_errors))
 
 
 @mcp.tool()
 def get_parameters() -> str:
-    """Elenco dei parametri: nome, valore, unita', descrizione e quote che li usano;
-    unused = parametri che non comandano piu' nulla."""
+    """List of parameters: name, value, unit, description and the dimensions using them;
+    unused = parameters that no longer drive anything."""
     return _out(_call("get_parameters"))
 
 
 @mcp.tool()
 def try_parameters(values: dict, body: str | None = None) -> str:
-    """Prova senza modificare il modello: imposta i parametri ({"lunghezza": 140,
-    "larghezza": 100}; unita' quelle del foglio), ricalcola, misura e annulla sempre.
-    Per ogni Body: volume, ingombro e fori (centro, diametro, distanza del centro dai
-    lati dell'ingombro: edge_distance x-/x+/y-/y+, min_edge_distance), prima (before) e
-    durante la prova (trial); errori e causa probabile se la modifica rompe il modello.
-    Usalo per verificare i requisiti dopo averli collegati ai parametri."""
+    """Trial without modifying the model: sets the parameters ({"length": 140,
+    "width": 100}; units those of the sheet), recomputes, measures and always rolls back.
+    For each Body: volume, bounding box and holes (centre, diameter, distance of the centre from the
+    sides of the bounding box: edge_distance x-/x+/y-/y+, min_edge_distance), before (before) and
+    during the trial (trial); errors and probable cause if the change breaks the model.
+    Use it to verify requirements after linking them to parameters."""
     return _out(_call("try_parameters", values, body))
 
 
 @mcp.tool()
 def link_to_parameter(object: str, target: str, expression: str) -> str:
-    """Collega una quota a un parametro. object: sketch o feature. target: nome
-    (o indice) del vincolo dimensionale dello sketch, oppure proprieta' della
-    feature (es. "Length"). expression: nome di parametro ("spessore") o
-    espressione ("larghezza / 2", "spessore * 2 + 1 mm"); i nomi dei parametri
-    vengono prefissati con "Parametri." automaticamente. Somme e differenze con
-    lunghezze richiedono l'unita' ("lunghezza/2 - 10 mm"). Se la quota era gia'
-    collegata, now_unused elenca i parametri che non comandano piu' nulla."""
+    """Links a dimension to a parameter. object: sketch or feature. target: name
+    (or index) of the sketch's dimensional constraint, or a feature property
+    (e.g. "Length"). expression: parameter name ("thickness") or
+    expression ("width / 2", "thickness * 2 + 1 mm"); parameter names
+    are prefixed with "Parametri." automatically. Sums and differences with
+    lengths require the unit ("length/2 - 10 mm"). If the dimension was already
+    linked, now_unused lists the parameters that no longer drive anything."""
     return _out(_call("link_to_parameter", object, target, expression))
 
 
 @mcp.tool()
 def unlink_parameter(object: str, target: str) -> str:
-    """Rimuove il collegamento di una quota a un parametro; la quota resta al valore attuale."""
+    """Removes a dimension's link to a parameter; the dimension keeps its current value."""
     return _out(_call("unlink_parameter", object, target))
 
 
 @mcp.tool()
 def delete_parameter(name: str, force: bool = False) -> str:
-    """Elimina un parametro. Se e' usato viene rifiutato, salvo force=true che prima
-    scollega le quote (che mantengono il valore). Chiedi conferma all'utente prima di force."""
+    """Deletes a parameter. If it is in use it is refused, unless force=true, which first
+    unlinks the dimensions (which keep their value). Ask the user for confirmation before force."""
     return _out(_call("delete_parameter", name, force))
 
 
 @mcp.tool()
 def promote_to_parameters(sketch: str, names: list[str] | None = None) -> str:
-    """Per ogni quota nominata dello sketch (o solo quelle in names) crea un parametro
-    con lo stesso nome e il valore attuale, e la collega. Se un parametro con quel
-    nome esiste gia' con valore diverso, la quota viene saltata e segnalata."""
+    """For each named dimension of the sketch (or only those in names) creates a parameter
+    with the same name and the current value, and links it. If a parameter with that
+    name already exists with a different value, the dimension is skipped and reported."""
     return _out(_call("promote_to_parameters", sketch, names))
 
 
-# ------------------------------------------------------------ rivoluzioni
+# ------------------------------------------------------------ revolutions
 
 @mcp.tool()
 def revolve(sketch: str, axis: str = "sketch_v", angle_deg: float = 360.0,
             symmetric: bool = False, reversed: bool = False, label: str | None = None) -> str:
-    """Solido di rivoluzione dello sketch (pezzi torniti). axis: "sketch_v" o
-    "sketch_h" (assi dello sketch) oppure "X", "Y", "Z" (assi del Body).
-    Il profilo non deve attraversare l'asse."""
+    """Revolved solid from the sketch (turned parts). axis: "sketch_v" or
+    "sketch_h" (sketch axes) or "X", "Y", "Z" (Body axes).
+    The profile must not cross the axis."""
     return _out(_call("revolve", sketch, axis, angle_deg, symmetric, reversed, label))
 
 
 @mcp.tool()
 def groove(sketch: str, axis: str = "sketch_v", angle_deg: float = 360.0,
            symmetric: bool = False, reversed: bool = False, label: str | None = None) -> str:
-    """Asportazione di rivoluzione (gole, scanalature). Assi come revolve."""
+    """Revolved cut (grooves, recesses). Axes as for revolve."""
     return _out(_call("groove", sketch, axis, angle_deg, symmetric, reversed, label))
 
 
-# ------------------------------------------------------------ spigoli
+# ------------------------------------------------------------ edges
 
 @mcp.tool()
 def find_edges(where: dict | None = None, body: str | None = None) -> str:
-    """Spigoli del solido corrente con nome (EdgeN), tipo, lunghezza, estremi o
-    centro/raggio, direzione, bounding box. Filtri in where (tutti opzionali):
+    """Edges of the current solid with name (EdgeN), type, length, end points or
+    centre/radius, direction, bounding box. Filters in where (all optional):
       "type": "line" | "circle" | "ellipse" | "bspline" | "other"
-      "parallel_to": "x" | "y" | "z"  (solo linee, per direzione)
-      "axis": "x" | "y" | "z"  (solo cerchi, per asse del cerchio)
-      "x" / "y" / "z": valore  -> spigolo interamente a quella coordinata
-      "x_min", "x_max", ... -> spigolo dentro i limiti
+      "parallel_to": "x" | "y" | "z"  (lines only, by direction)
+      "axis": "x" | "y" | "z"  (circles only, by the circle's axis)
+      "x" / "y" / "z": value  -> edge entirely at that coordinate
+      "x_min", "x_max", ... -> edge within the limits
       "radius", "length", "tolerance" (default 0.001)
-    Esempi: {"parallel_to": "z"} spigoli verticali; {"type": "line", "z": 6} spigoli
-    dritti della faccia a z=6. body serve solo se il documento ha piu' Body.
-    Usalo sempre prima di fillet e chamfer: i nomi EdgeN cambiano dopo ogni feature."""
+    Examples: {"parallel_to": "z"} vertical edges; {"type": "line", "z": 6} straight
+    edges of the face at z=6. body is needed only if the document has more than one Body.
+    Always use it before fillet and chamfer: EdgeN names change after every feature."""
     return _out(_call("find_edges", where, body))
 
 
 @mcp.tool()
 def fillet(edges: list[str], radius_mm: float, label: str | None = None,
            body: str | None = None) -> str:
-    """Raccordo sugli spigoli indicati (nomi da find_edges)."""
+    """Fillet on the given edges (names from find_edges)."""
     return _out(_call("fillet", edges, radius_mm, label, body))
 
 
@@ -533,41 +533,41 @@ def fillet(edges: list[str], radius_mm: float, label: str | None = None,
 def chamfer(edges: list[str], size_mm: float, size2_mm: float | None = None,
             angle_deg: float | None = None, label: str | None = None,
             body: str | None = None) -> str:
-    """Smusso sugli spigoli indicati (nomi da find_edges): a distanza uguale (solo
-    size_mm), a due distanze (size2_mm) o a distanza e angolo (angle_deg)."""
+    """Chamfer on the given edges (names from find_edges): equal distance (only
+    size_mm), two distances (size2_mm) or distance and angle (angle_deg)."""
     return _out(_call("chamfer", edges, size_mm, size2_mm, angle_deg, label, body))
 
 
-# ------------------------------------------------------------ feature avanzate (0.9.0)
+# ------------------------------------------------------------ advanced features (0.9.0)
 
 @mcp.tool()
 def thickness(faces: list[str], thickness_mm: float, inward: bool = True, join: str = "arc",
               label: str | None = None, body: str | None = None) -> str:
-    """Svuotamento (guscio): rimuove le facce indicate (aperture, nomi da find_faces,
-    es. la faccia superiore con normal "+z") e lascia pareti di spessore thickness_mm.
-    inward=true (default): verso l'interno, l'ingombro non cambia; false: verso
-    l'esterno. join: "arc" (spigoli esterni raccordati) o "intersection" (vivi).
-    Se lo spessore e' incompatibile la feature fallisce e viene annullata."""
+    """Shell: removes the given faces (openings, names from find_faces,
+    e.g. the top face with normal "+z") and leaves walls of thickness thickness_mm.
+    inward=true (default): inwards, the bounding box does not change; false:
+    outwards. join: "arc" (rounded outer edges) or "intersection" (sharp).
+    If the thickness is incompatible the feature fails and is rolled back."""
     return _out(_call("thickness", faces, thickness_mm, inward, join, label, body))
 
 
 @mcp.tool()
 def draft(faces: list[str], angle_deg: float, neutral: str = "XY_Plane", reversed: bool = False,
           label: str | None = None, body: str | None = None) -> str:
-    """Sformo: inclina le facce indicate (nomi da find_faces) di angle_deg rispetto al
-    piano neutro, che resta invariato. neutral: XY_Plane, XZ_Plane, YZ_Plane, un piano
-    datum o una faccia FaceN del solido (es. il fondo). Angolo positivo: le facce si
-    stringono allontanandosi dal piano neutro; reversed=true: si allargano."""
+    """Draft: tilts the given faces (names from find_faces) by angle_deg relative to the
+    neutral plane, which stays unchanged. neutral: XY_Plane, XZ_Plane, YZ_Plane, a datum
+    plane or a face FaceN of the solid (e.g. the bottom). Positive angle: the faces
+    narrow moving away from the neutral plane; reversed=true: they widen."""
     return _out(_call("draft", faces, angle_deg, neutral, reversed, label, body))
 
 
 @mcp.tool()
 def loft(sections: list[str], ruled: bool = False, closed: bool = False,
          subtractive: bool = False, label: str | None = None) -> str:
-    """Loft tra profili chiusi (almeno 2 sketch dello stesso Body, nell'ordine), di
-    solito su piani paralleli a quote diverse (create_sketch con offset_mm o piani
-    datum). ruled=true: superfici rigate tra profili consecutivi. subtractive=true:
-    asporta materiale. Gli sketch vengono nascosti."""
+    """Loft between closed profiles (at least 2 sketches of the same Body, in order),
+    usually on parallel planes at different heights (create_sketch with offset_mm or datum
+    planes). ruled=true: ruled surfaces between consecutive profiles. subtractive=true:
+    removes material. The sketches are hidden."""
     return _out(_call("loft", sections, ruled, closed, subtractive, label))
 
 
@@ -575,11 +575,11 @@ def loft(sections: list[str], ruled: bool = False, closed: bool = False,
 def sweep(profile: str, path: str, path_edges: list[str] | None = None, mode: str = "standard",
           transition: str = "transformed", subtractive: bool = False,
           label: str | None = None) -> str:
-    """Sweep (Pipe): fa scorrere il profilo chiuso lungo un percorso continuo.
-    profile: sketch del profilo, all'inizio del percorso e perpendicolare a esso.
-    path: sketch del percorso (tutti i suoi spigoli, o solo path_edges ["Edge1", ...]).
-    mode: "standard", "frenet" (percorsi elicoidali) o "fixed". transition (tratti non
-    tangenti): "transformed", "right" o "round". subtractive=true: asporta."""
+    """Sweep (Pipe): sweeps the closed profile along a continuous path.
+    profile: profile sketch, at the start of the path and perpendicular to it.
+    path: path sketch (all its edges, or only path_edges ["Edge1", ...]).
+    mode: "standard", "frenet" (helical paths) or "fixed". transition (non-tangent
+    segments): "transformed", "right" or "round". subtractive=true: removes material."""
     return _out(_call("sweep", profile, path, path_edges, mode, transition, subtractive, label))
 
 
@@ -588,16 +588,16 @@ def helix(profile: str, axis: str = "sketch_v", pitch_mm: float | None = None,
           height_mm: float | None = None, turns: float | None = None,
           left_handed: bool = False, subtractive: bool = False,
           label: str | None = None) -> str:
-    """Elica (molle, spirali, scanalature elicoidali): il profilo chiuso ruota e sale
-    attorno all'asse. axis: sketch_v, sketch_h (assi dello sketch del profilo), X, Y, Z.
-    Indica esattamente due tra pitch_mm, height_mm e turns. Il passo deve superare
-    l'ingombro del profilo lungo l'asse (altrimenti rifiutata: spire compenetrate).
-    Per filettature normalizzate usa hole con thread."""
+    """Helix (springs, spirals, helical grooves): the closed profile rotates and rises
+    around the axis. axis: sketch_v, sketch_h (axes of the profile sketch), X, Y, Z.
+    Give exactly two of pitch_mm, height_mm and turns. The pitch must exceed
+    the profile's size along the axis (otherwise refused: interpenetrating turns).
+    For standard threads use hole with thread."""
     return _out(_call("helix", profile, axis, pitch_mm, height_mm, turns, left_handed,
                       subtractive, label))
 
 
-# ------------------------------------------------------------ testo sul 3D (0.9.1)
+# ------------------------------------------------------------ text on 3D (0.9.1)
 
 @mcp.tool()
 def add_text(text: str, plane: str = "XY_Plane", x: float = 0.0, y: float = 0.0,
@@ -605,17 +605,17 @@ def add_text(text: str, plane: str = "XY_Plane", x: float = 0.0, y: float = 0.0,
              mode: str = "emboss", align: str = "center", valign: str = "middle",
              angle_deg: float = 0.0, mirror: bool = False, tracking_mm: float = 0.0,
              font: str | None = None, label: str | None = None, body: str | None = None) -> str:
-    """Testo in rilievo (mode "emboss", Pad) o inciso ("engrave", Pocket) su una faccia
-    piana, tramite ShapeString. plane: XY_Plane, XZ_Plane, YZ_Plane o un piano datum
-    (non una faccia). x, y: punto del testo nel piano, allineato con align (left,
-    center, right) e valign (bottom, middle, top); offset_mm: quota della faccia lungo
-    la normale del piano (es. 5 per la faccia superiore di una piastra spessa 5).
-    size_mm: altezza dei caratteri; depth_mm: altezza del rilievo o profondita'.
-    Il testo si legge guardando il piano dal lato della sua normale; per una faccia
-    rivolta dall'altra parte (es. il fondo del pezzo) usa mirror=true. font: None =
-    osifont incluso in FreeCAD, oppure percorso o nome di un font installato (arial).
-    Rifiutato se non aggiunge o non toglie materiale; warning se esce dal pezzo.
-    Restituisce larghezza e altezza reali del testo. Solo superfici piane."""
+    """Embossed (mode "emboss", Pad) or engraved ("engrave", Pocket) text on a planar
+    face, through ShapeString. plane: XY_Plane, XZ_Plane, YZ_Plane or a datum plane
+    (not a face). x, y: text point in the plane, aligned with align (left,
+    center, right) and valign (bottom, middle, top); offset_mm: height of the face along
+    the plane's normal (e.g. 5 for the top face of a 5 mm thick plate).
+    size_mm: character height; depth_mm: embossing height or engraving depth.
+    The text reads correctly looking at the plane from its normal side; for a face
+    pointing the other way (e.g. the bottom of the part) use mirror=true. font: None =
+    osifont included in FreeCAD, or path or name of an installed font (arial).
+    Refused if it does not add or remove material; warning if it goes outside the part.
+    Returns the real width and height of the text. Planar surfaces only."""
     return _out(_call("add_text", text, plane, x, y, offset_mm, size_mm, depth_mm, mode,
                       align, valign, angle_deg, mirror, tracking_mm, font, label, body))
 
@@ -625,9 +625,9 @@ def edit_text(feature: str, text: str | None = None, size_mm: float | None = Non
               depth_mm: float | None = None, x: float | None = None, y: float | None = None,
               offset_mm: float | None = None, angle_deg: float | None = None,
               font: str | None = None) -> str:
-    """Modifica un testo creato con add_text (feature = il suo Pad/Pocket o il suo
-    ShapeString): testo, altezza, profondita', posizione, rotazione, font. Altezza
-    (ShapeString.Size) e profondita' (Length) collegate ai parametri si cambiano con
+    """Edits a text created with add_text (feature = its Pad/Pocket or its
+    ShapeString): text, height, depth, position, rotation, font. Height
+    (ShapeString.Size) and depth (Length) linked to parameters are changed with
     set_parameter."""
     return _out(_call("edit_text", feature, text, size_mm, depth_mm, x, y, offset_mm,
                       angle_deg, font))
@@ -638,20 +638,20 @@ def import_dxf(path: str, plane: str = "XY_Plane", x: float = 0.0, y: float = 0.
                align: str = "center", valign: str = "middle", scale: float = 1.0,
                width_mm: float | None = None, angle_deg: float = 0.0, mirror: bool = False,
                label: str | None = None, body: str | None = None) -> str:
-    """Importa i contorni chiusi di un DXF (es. testo convertito in tracciati o un logo
-    esportati da Inkscape, R12 o R14) in uno sketch e li mette in rilievo (mode
-    "emboss", Pad) o incisi ("engrave", Pocket) su un piano d'origine o datum, come
-    add_text. path: assoluto o relativo alla cartella di lavoro (solo lettura).
-    Il disegno e' allineato con align/valign al punto x, y del piano; scale lo scala,
-    oppure width_mm ne fissa la larghezza. offset_mm: quota della faccia; mirror=true
-    per una faccia rivolta dall'altra parte. I tracciati aperti vengono scartati (solo
-    i contorni chiusi diventano solidi; i fori interni, es. nelle lettere, restano fori).
-    Restituisce contorni, tracciati scartati, scala e ingombro reale."""
+    """Imports the closed outlines of a DXF (e.g. text converted to paths or a logo
+    exported from Inkscape, R12 or R14) into a sketch and embosses them (mode
+    "emboss", Pad) or engraves them ("engrave", Pocket) on an origin or datum plane, like
+    add_text. path: absolute or relative to the working folder (read only).
+    The drawing is aligned with align/valign to point x, y of the plane; scale scales it,
+    or width_mm sets its width. offset_mm: height of the face; mirror=true
+    for a face pointing the other way. Open paths are discarded (only
+    closed outlines become solids; inner holes, e.g. in letters, stay holes).
+    Returns outlines, discarded paths, scale and real bounding box."""
     return _out(_call("import_dxf", path, plane, x, y, offset_mm, depth_mm, mode, align,
                       valign, scale, width_mm, angle_deg, mirror, label, body))
 
 
-# ------------------------------------------------------------ fori
+# ------------------------------------------------------------ holes
 
 @mcp.tool()
 def hole(sketch: str, diameter_mm: float | None = None, thread: str | None = None,
@@ -659,17 +659,17 @@ def hole(sketch: str, diameter_mm: float | None = None, thread: str | None = Non
          cut_diameter_mm: float | None = None, cut_depth_mm: float | None = None,
          countersink_angle_deg: float | None = None, reversed: bool = False,
          label: str | None = None) -> str:
-    """Foro PartDesign su ogni cerchio dello sketch (il centro conta, il raggio no).
-    Indica diameter_mm oppure thread ISO con passo (es. "M6x1.0", "M8x1.25"): il filetto
-    non e' modellato, il foro e' al diametro di preforatura. Profondita': depth_mm oppure
-    through_all. cut: "counterbore" (lamatura: cut_diameter_mm e cut_depth_mm) o
-    "countersink" (svasatura: cut_diameter_mm, countersink_angle_deg opzionale).
-    Fora nel verso opposto alla normale dello sketch; reversed lo inverte."""
+    """PartDesign hole on each circle of the sketch (the centre counts, the radius does not).
+    Give diameter_mm or an ISO thread with pitch (e.g. "M6x1.0", "M8x1.25"): the thread
+    is not modelled, the hole is at the tap-drill diameter. Depth: depth_mm or
+    through_all. cut: "counterbore" (cut_diameter_mm and cut_depth_mm) or
+    "countersink" (cut_diameter_mm, optional countersink_angle_deg).
+    Drills in the direction opposite to the sketch normal; reversed inverts it."""
     return _out(_call("hole", sketch, diameter_mm, thread, depth_mm, through_all, cut,
                       cut_diameter_mm, cut_depth_mm, countersink_angle_deg, reversed, label))
 
 
-# ------------------------------------------------------------ pattern
+# ------------------------------------------------------------ patterns
 
 @mcp.tool()
 def linear_pattern(features: list[str], direction: str, count: int,
@@ -677,10 +677,10 @@ def linear_pattern(features: list[str], direction: str, count: int,
                    direction2: str | None = None, count2: int = 1,
                    length2_mm: float | None = None, spacing2_mm: float | None = None,
                    label: str | None = None) -> str:
-    """Ripete le feature in linea. direction: "X", "Y", "Z" o "sketch_h"/"sketch_v"
-    (assi dello sketch della prima feature). count: numero totale di copie, originale
-    compreso. Indica length_mm (distanza tra prima e ultima copia) oppure spacing_mm
-    (passo). Seconda direzione opzionale con direction2, count2, length2_mm/spacing2_mm."""
+    """Repeats features in a line. direction: "X", "Y", "Z" or "sketch_h"/"sketch_v"
+    (axes of the first feature's sketch). count: total number of copies, original
+    included. Give length_mm (distance between first and last copy) or spacing_mm
+    (pitch). Optional second direction with direction2, count2, length2_mm/spacing2_mm."""
     return _out(_call("linear_pattern", features, direction, count, length_mm, spacing_mm,
                       direction2, count2, length2_mm, spacing2_mm, label))
 
@@ -688,144 +688,144 @@ def linear_pattern(features: list[str], direction: str, count: int,
 @mcp.tool()
 def polar_pattern(features: list[str], axis: str, count: int, angle_deg: float = 360.0,
                   label: str | None = None) -> str:
-    """Ripete le feature attorno a un asse ("X", "Y", "Z", "sketch_h", "sketch_v").
-    count copie, originale compreso, distribuite su angle_deg (360 = giro completo)."""
+    """Repeats features around an axis ("X", "Y", "Z", "sketch_h", "sketch_v").
+    count copies, original included, spread over angle_deg (360 = full turn)."""
     return _out(_call("polar_pattern", features, axis, count, angle_deg, label))
 
 
 @mcp.tool()
 def mirror(features: list[str], plane: str, label: str | None = None) -> str:
-    """Specchia le feature rispetto a "XY", "XZ", "YZ" o a un piano datum (per nome)."""
+    """Mirrors features about "XY", "XZ", "YZ" or a datum plane (by name)."""
     return _out(_call("mirror", features, plane, label))
 
 
-# ------------------------------------------------------------ piano
+# ------------------------------------------------------------ plan
 
 @mcp.tool()
 def update_plan(title: str, steps: list[dict], new_phase: bool = False) -> str:
-    """Scrive o aggiorna il piano mostrato nel pannello di FreeCAD (salvato nel file).
-    steps, nell'ordine: [{"id": "1", "title": "Sketch disco Ø80 su XY"},
-    {"id": "1.1", "title": "Pad 10 mm", "parent": "1"}, ...]. I passi gia' avviati,
-    eseguiti o in errore devono restare con lo stesso titolo; quelli pianificati si
-    possono modificare, riordinare o togliere; se ne possono aggiungere.
-    new_phase=true: lavoro nuovo su un documento che ha gia' un piano; il piano attuale
-    viene archiviato come fase precedente e i passi ripartono da capo. Se il piano
-    attuale e' concluso e i passi nuovi non lo conservano, la fase nuova si apre da
-    sola (risposta: new_phase). I passi delle fasi precedenti non si annullano con
-    rollback_to_step: usa undo o modifiche mirate."""
+    """Writes or updates the plan shown in FreeCAD's panel (saved in the file).
+    steps, in order: [{"id": "1", "title": "Sketch disc Ø80 on XY"},
+    {"id": "1.1", "title": "Pad 10 mm", "parent": "1"}, ...]. Steps already started,
+    done or in error must stay with the same title; planned ones can be
+    modified, reordered or removed; new ones can be added.
+    new_phase=true: new work on a document that already has a plan; the current plan
+    is archived as a previous phase and the steps start over. If the current
+    plan is completed and the new steps do not keep it, the new phase opens by
+    itself (response: new_phase). Steps of previous phases are not rolled back with
+    rollback_to_step: use undo or targeted changes."""
     return _out(_call("update_plan", title, steps, bool(new_phase)))
 
 
 @mcp.tool()
 def set_step_status(id: str, status: str, objects: list[str] | None = None,
                     note: str | None = None) -> str:
-    """Stato di un passo: planned, in_progress, done, error, skipped. Metti
-    in_progress PRIMA di eseguire il passo (e' il punto da cui si potra' annullare);
-    a fine passo done con objects = nomi degli oggetti creati, oppure error con note."""
+    """Status of a step: planned, in_progress, done, error, skipped. Set
+    in_progress BEFORE running the step (it is the point from which it can be rolled back);
+    at the end of the step done with objects = names of the objects created, or error with note."""
     return _out(_call("set_step_status", id, status, objects, note))
 
 
 @mcp.tool()
 def get_plan(log_limit: int = 20) -> str:
-    """Piano corrente (con fase) con stati, oggetti collegati e oggetti non piu'
-    presenti; fasi precedenti; ultime log_limit operazioni registrate nella fase
-    corrente (esito: ok, annullata, errore) e quante sono fuori dai passi del piano.
-    Chiamalo per primo quando riprendi un documento esistente."""
+    """Current plan (with phase) with statuses, linked objects and objects no longer
+    present; previous phases; the last log_limit operations recorded in the current
+    phase (outcome: ok, rolled back, error) and how many are outside the plan's steps.
+    Call it first when you resume an existing document."""
     return _out(_call("get_plan", int(log_limit)))
 
 
 @mcp.tool()
 def rollback_to_step(id: str, force: bool = False) -> str:
-    """Annulla il passo indicato e tutti i successivi, riportando il modello allo stato
-    precedente all'avvio del passo; i passi tornano pianificati. Rifiuta se nel
-    frattempo ci sono modifiche manuali (force=true per annullarle comunque) o se la
-    cronologia di undo non basta. Usalo solo su richiesta dell'utente."""
+    """Rolls back the given step and all the following ones, bringing the model back to its state
+    before the step started; the steps return to planned. Refuses if there are
+    manual changes in the meantime (force=true to roll them back anyway) or if the
+    undo history is not long enough. Use it only when the user asks."""
     return _out(_call("rollback_to_step", id, force))
 
 
 @mcp.tool()
 def restore_rolled_back_steps() -> str:
-    """Ripristina (con Ripeti) le operazioni annullate dall'ultimo rollback_to_step e
-    rimette passi, stati e oggetti com'erano. Funziona solo subito dopo l'annullamento:
-    se nel frattempo il modello o il piano sono cambiati viene rifiutato."""
+    """Restores (with Redo) the operations undone by the last rollback_to_step and
+    puts steps, statuses and objects back as they were. Works only right after the rollback:
+    if the model or the plan has changed in the meantime it is refused."""
     return _out(_call("restore_rolled_back_steps"))
 
 
-# ------------------------------------------------------------ documenti e corpi
+# ------------------------------------------------------------ documents and bodies
 
 @mcp.tool()
 def list_documents() -> str:
-    """Documenti aperti in FreeCAD: nome, etichetta, file, quale e' attivo, Body, piano."""
+    """Documents open in FreeCAD: name, label, file, which one is active, Bodies, plan."""
     return _out(_call("list_documents"))
 
 
 @mcp.tool()
 def set_active_document(name: str) -> str:
-    """Rende attivo un documento aperto (per nome o etichetta). Tutti gli strumenti
-    lavorano sul documento attivo."""
+    """Makes an open document active (by name or label). All tools
+    work on the active document."""
     return _out(_call("set_active_document", name))
 
 
 @mcp.tool()
 def set_body_placement(body: str, x_mm: float = 0.0, y_mm: float = 0.0, z_mm: float = 0.0,
                        axis: str = "Z", angle_deg: float = 0.0) -> str:
-    """Posizione assoluta di un Body: traslazione e rotazione attorno a X, Y o Z.
-    Rifiutata se la posizione e' collegata a parametri (usa set_parameter).
-    Per collegarla: link_to_parameter(body, "Placement.Base.x", "interasse");
-    target ammessi: Placement.Base.x/y/z, Placement.Rotation.Angle."""
+    """Absolute position of a Body: translation and rotation around X, Y or Z.
+    Refused if the position is linked to parameters (use set_parameter).
+    To link it: link_to_parameter(body, "Placement.Base.x", "centre_distance");
+    allowed targets: Placement.Base.x/y/z, Placement.Rotation.Angle."""
     return _out(_call("set_body_placement", body, x_mm, y_mm, z_mm, axis, angle_deg))
 
 
 @mcp.tool()
 def find_faces(where: dict | None = None, body: str | None = None) -> str:
-    """Facce del solido di un Body (coordinate globali) con nome FaceN, tipo, area,
-    centro e normale esterna (piane) o asse e raggio (cilindriche). Filtri in where:
+    """Faces of a Body's solid (global coordinates) with name FaceN, type, area,
+    centre and outward normal (planar) or axis and radius (cylindrical). Filters in where:
       "type": "plane" | "cylinder" | "cone" | "sphere" | "torus" | "bspline" | "other"
-      "normal": "z", "-z", "+x", ... (piane, verso esterno)
-      "axis": "x" | "y" | "z" (cilindri)
-      "x"/"y"/"z": faccia interamente a quella coordinata; "x_min".."z_max"; "radius".
-    Esempio: {"type": "plane", "normal": "z", "z": 10} = faccia superiore a z=10."""
+      "normal": "z", "-z", "+x", ... (planar, outward direction)
+      "axis": "x" | "y" | "z" (cylinders)
+      "x"/"y"/"z": face entirely at that coordinate; "x_min".."z_max"; "radius".
+    Example: {"type": "plane", "normal": "z", "z": 10} = top face at z=10."""
     return _out(_call("find_faces", where, body))
 
 
 @mcp.tool()
 def align_bodies(moving_body: str, moving_ref: str, fixed_body: str, fixed_ref: str,
                  offset_mm: float = 0.0, flip: bool = False) -> str:
-    """Sposta moving_body allineando un suo riferimento a uno di fixed_body (statico:
-    non segue modifiche successive). Riferimenti EdgeN/FaceN da find_edges/find_faces.
-    Coppie ammesse:
-      cerchio->cerchio: coassiali, centri sovrapposti; offset lungo la normale
-      piano->piano: facce a contatto (normali opposte); offset = gioco tra le facce
-      cerchio->piano: cerchio appoggiato sulla faccia; offset = distanza
-      cilindro->cilindro: coassiali, posizione assiale invariata; offset lungo l'asse
-      linea->linea: stessa retta; offset lungo lo spigolo
-    flip=true: normali concordi invece che opposte (o verso opposto per assi).
-    Restituisce la nuova posizione e l'interferenza con fixed_body."""
+    """Moves moving_body aligning one of its references to one of fixed_body (static:
+    does not follow later changes). EdgeN/FaceN references from find_edges/find_faces.
+    Allowed pairs:
+      circle->circle: coaxial, centres coincident; offset along the normal
+      plane->plane: faces in contact (opposite normals); offset = gap between the faces
+      circle->plane: circle resting on the face; offset = distance
+      cylinder->cylinder: coaxial, axial position unchanged; offset along the axis
+      line->line: same line; offset along the edge
+    flip=true: normals pointing the same way instead of opposite (or opposite direction for axes).
+    Returns the new position and the interference with fixed_body."""
     return _out(_call("align_bodies", moving_body, moving_ref, fixed_body, fixed_ref,
                       offset_mm, flip))
 
 
 @mcp.tool()
 def check_interference(body_a: str, body_b: str) -> str:
-    """Volume in comune tra due Body (0 se non si compenetrano) e distanza minima."""
+    """Common volume between two Bodies (0 if they do not interpenetrate) and minimum distance."""
     return _out(_call("check_interference", body_a, body_b))
 
 
-# ------------------------------------------------------------ messe in tavola
+# ------------------------------------------------------------ drawings
 
 @mcp.tool()
 def create_drawing(body: str | None = None, template: str = "A4_Landscape_ISO5457_minimal",
                    views: list[str] | None = None, scale: str = "auto",
                    projection: str = "First angle", hidden_lines: bool = True,
                    isometric: bool = False, label: str | None = None) -> str:
-    """Crea una tavola TechDraw del Body con un gruppo di viste.
-    views: sottoinsieme di Front, Top, Right, Left, Bottom, Rear (Front obbligatoria;
-    default Front, Top, Right). projection: "First angle" (europea) o "Third angle".
-    scale: "auto" (la piu' grande della serie ISO 5455 che entra) oppure "1:2", "2:1"...
-    template: nome di un modello in Templates/ISO (es. A3_Landscape_ISO5457_minimal,
-    A4_Portrait_ISO5457_minimal, ..._advanced). Compila titolo (etichetta del Body),
-    autore, data, scala. Restituisce pagina, viste (nome, etichetta, riquadro sulla
-    pagina in mm), scala, campi del cartiglio e problemi di impaginazione."""
+    """Creates a TechDraw drawing of the Body with a group of views.
+    views: subset of Front, Top, Right, Left, Bottom, Rear (Front mandatory;
+    default Front, Top, Right). projection: "First angle" (European) or "Third angle".
+    scale: "auto" (the largest of the ISO 5455 series that fits) or "1:2", "2:1"...
+    template: name of a template in Templates/ISO (e.g. A3_Landscape_ISO5457_minimal,
+    A4_Portrait_ISO5457_minimal, ..._advanced). Fills in title (the Body's label),
+    author, date, scale. Returns page, views (name, label, frame on the
+    page in mm), scale, title block fields and layout problems."""
     return _out(_call("create_drawing", body, template, views, scale, projection,
                       hidden_lines, isometric, label))
 
@@ -836,9 +836,9 @@ def set_title_block(page: str, title: str | None = None, author: str | None = No
                     drawing_number: str | None = None, revision: str | None = None,
                     approved_by: str | None = None, document_type: str | None = None,
                     tolerances: str | None = None, fields: dict | None = None) -> str:
-    """Compila il cartiglio. I nomi di comodo sono tradotti nei campi del modello;
-    fields accetta i nomi originali dei campi (es. {"legal_owner_1": "..."}).
-    Restituisce tutti i campi disponibili con il loro valore."""
+    """Fills in the title block. Convenience names are mapped to the template fields;
+    fields accepts the original field names (e.g. {"legal_owner_1": "..."}).
+    Returns all the available fields with their value."""
     return _out(_call("set_title_block", page, title, author, date, material,
                       drawing_number, revision, approved_by, document_type, tolerances,
                       fields))
@@ -848,87 +848,87 @@ def set_title_block(page: str, title: str | None = None, author: str | None = No
 def find_view_edges(view: str, kind: str | None = None, orientation: str | None = None,
                     min_length: float | None = None, radius: float | None = None,
                     include_hidden: bool = False, include_vertices: bool = False) -> str:
-    """Spigoli di una vista (EdgeN) con tipo (line, circle, arc), lunghezza, estremi,
-    orientamento (horizontal, vertical, oblique), centro e diametro dei cerchi;
-    "thread" (es. "M8") per i cerchi che sono fori filettati.
-    Coordinate 2D della vista, non in scala, origine al centro della vista, y in
-    alto: NON sono coordinate del modello. include_vertices aggiunge i VertexN."""
+    """Edges of a view (EdgeN) with type (line, circle, arc), length, end points,
+    orientation (horizontal, vertical, oblique), centre and diameter of circles;
+    "thread" (e.g. "M8") for circles that are threaded holes.
+    2D view coordinates, unscaled, origin at the centre of the view, y
+    up: they are NOT model coordinates. include_vertices adds the VertexN."""
     return _out(_call("find_view_edges", view, kind, orientation, min_length, radius,
                       include_hidden, include_vertices))
 
 
 @mcp.tool()
 def add_dimension(view: str, type: str, refs: list[str], label: str | None = None) -> str:
-    """Aggiunge una quota alla vista. type: Distance, DistanceX, DistanceY, Radius,
-    Diameter, Angle. refs: uno o due riferimenti da find_view_edges, es. ["Edge3"]
-    (lunghezza dello spigolo), ["Vertex0", "Vertex5"] (distanza tra punti),
-    ["Edge1", "Edge4"] (tra spigoli paralleli o angolo). Una distanza tra due cerchi
-    e' misurata tra i centri (interasse). Diameter su un foro filettato scrive la
-    designazione (es. M8) e disegna l'arco di 3/4 al diametro nominale.
-    Le viste si spostano se le quote chiedono piu' spazio, a scala invariata; se
-    non entrano viene restituito layout_warning.
-    Restituisce il valore misurato (mm o gradi): verificalo con la misura attesa."""
+    """Adds a dimension to the view. type: Distance, DistanceX, DistanceY, Radius,
+    Diameter, Angle. refs: one or two references from find_view_edges, e.g. ["Edge3"]
+    (edge length), ["Vertex0", "Vertex5"] (distance between points),
+    ["Edge1", "Edge4"] (between parallel edges, or angle). A distance between two circles
+    is measured between the centres (centre distance). Diameter on a threaded hole writes the
+    designation (e.g. M8) and draws the 3/4 arc at the nominal diameter.
+    Views move if the dimensions need more room, at unchanged scale; if
+    they do not fit, layout_warning is returned.
+    Returns the measured value (mm or degrees): check it against the expected value."""
     return _out(_call("add_dimension", view, type, refs, label))
 
 
 @mcp.tool()
 def auto_dimension(view: str, arcs: bool = False, include_concentric: bool = False) -> str:
-    """Quote automatiche: ingombri orizzontale e verticale, un diametro per ogni
-    misura di foro (con il numero di fori uguali); i fori filettati (feature Hole)
-    sono quotati con la designazione (4× M8, M10×1 per il passo fine) e l'arco di
-    3/4 al diametro nominale; per i fori ciechi la profondita' non e' quotata
-    (warnings). Dei cerchi concentrici quota solo il piu' piccolo (il foro): gli
-    anelli di smussi, svasature e lamature sono elencati in
-    concentric_not_dimensioned (include_concentric=true per quotarli).
-    Con arcs=true anche un raggio per ogni misura di raccordo. La scala non cambia:
-    se le quote non entrano viene restituito layout_warning."""
+    """Automatic dimensions: horizontal and vertical overall sizes, one diameter for each
+    hole size (with the number of equal holes); threaded holes (Hole feature)
+    are dimensioned with the designation (4× M8, M10×1 for fine pitch) and the
+    3/4 arc at the nominal diameter; for blind holes the depth is not dimensioned
+    (warnings). Of concentric circles only the smallest (the hole) is dimensioned: the
+    rings of chamfers, countersinks and counterbores are listed in
+    concentric_not_dimensioned (include_concentric=true to dimension them).
+    With arcs=true also one radius for each fillet size. The scale does not change:
+    if the dimensions do not fit, layout_warning is returned."""
     return _out(_call("auto_dimension", view, arcs, include_concentric))
 
 
 @mcp.tool()
 def add_section(view: str, direction: str = "right", origin: list[float] | None = None,
                 label: str = "A") -> str:
-    """Sezione di una vista. Il piano di taglio passa per origin (coordinate del
-    modello in mm; default il centro del solido) ed e' perpendicolare all'asse
-    orizzontale della vista (direction right/left) o verticale (up/down); direction
-    e' il verso di osservazione. La sezione viene messa accanto alla vista e la
-    tavola reimpaginata (la scala puo' cambiare)."""
+    """Section of a view. The cutting plane passes through origin (model
+    coordinates in mm; default the centre of the solid) and is perpendicular to the view's
+    horizontal axis (direction right/left) or vertical axis (up/down); direction
+    is the viewing direction. The section is placed next to the view and the
+    drawing re-laid out (the scale may change)."""
     return _out(_call("add_section", view, direction, origin, label))
 
 
 @mcp.tool()
 def drawing_layout(page: str, scale: str | None = None) -> str:
-    """Senza scale: riquadro di ogni vista e problemi (viste fuori dall'area utile,
-    sovrapposte o troppo vicine; etichette di quote fuori area, sopra un'altra vista
-    o sovrapposte tra loro). Con scale ("auto" o "1:2"):
-    reimpagina la tavola con quella scala e aggiorna il cartiglio."""
+    """Without scale: frame of each view and problems (views outside the usable area,
+    overlapping or too close; dimension labels outside the area, on top of another view
+    or overlapping each other). With scale ("auto" or "1:2"):
+    re-lays out the drawing at that scale and updates the title block."""
     return _out(_call("drawing_layout", page, scale))
 
 
 @mcp.tool()
 def move_dimension(dimension: str, dx: float = 0.0, dy: float = 0.0) -> str:
-    """Sposta l'etichetta di una quota di dx, dy mm sulla pagina (y verso l'alto)."""
+    """Moves a dimension's label by dx, dy mm on the page (y pointing up)."""
     return _out(_call("move_dimension", dimension, dx, dy))
 
 
 @mcp.tool()
 def export_drawing(page: str, path: str, overwrite: bool = False) -> str:
-    """Esporta la tavola in PDF (.pdf), SVG (.svg) o DXF (.dxf) secondo l'estensione.
-    path relativo alla cartella di lavoro; non sovrascrive senza overwrite=true."""
+    """Exports the drawing to PDF (.pdf), SVG (.svg) or DXF (.dxf) according to the extension.
+    path relative to the working folder; does not overwrite without overwrite=true."""
     return _out(_call("export_drawing", page, path, overwrite))
 
 
-# ------------------------------------------------------------ robustezza (0.6.2)
+# ------------------------------------------------------------ robustness (0.6.2)
 
 @mcp.tool()
 def status(ticket: int | None = None, wait_s: float = 25.0) -> str:
-    """Stato di FreeCAD e dell'addon, senza passare dalla coda: versione, se la GUI
-    risponde, operazione in corso e da quanto, chiamate in coda, ultime 10 chiamate
-    con la durata. Se FreeCAD sta eseguendo un calcolo lungo puo' non rispondere:
-    lo dice il campo 'freecad'.
-    ticket: risultato di un'operazione che aveva risposto 'running'; aspetta fino a
-    wait_s secondi (massimo 25) che finisca. Se e' ancora in corso richiamalo: non
-    ripetere l'operazione."""
+    """State of FreeCAD and the addon, without going through the queue: version, whether the GUI
+    responds, operation in progress and for how long, queued calls, last 10 calls
+    with their duration. If FreeCAD is running a long computation it may not respond:
+    the 'freecad' field says so.
+    ticket: result of an operation that had responded 'running'; waits up to
+    wait_s seconds (at most 25) for it to finish. If it is still running call it again: do not
+    repeat the operation."""
     res = {"ok": True, "server": VERSION}
     if ticket is not None:
         with _tickets_lock:
@@ -961,11 +961,11 @@ def status(ticket: int | None = None, wait_s: float = 25.0) -> str:
 
 @mcp.tool()
 def reload_addon() -> str:
-    """Ricarica l'addon in FreeCAD (operazioni, tavole, pannello) dopo un
-    aggiornamento, senza chiudere FreeCAD ne' i documenti. Rifiutata se FreeCAD
-    sta eseguendo altro. Il piano e l'annullamento dei passi restano validi.
-    Se dopo la ricarica la versione dell'addon e' diversa da quella del server,
-    va riavviata l'app Claude (Quit) per caricare il server nuovo."""
+    """Reloads the addon in FreeCAD (operations, drawings, panel) after an
+    update, without closing FreeCAD or the documents. Refused if FreeCAD
+    is doing something else. The plan and step rollback stay valid.
+    If after the reload the addon version differs from the server's,
+    the Claude app must be restarted (Quit) to load the new server."""
     res = _call("reload_addon")
     if isinstance(res, dict) and res.get("ok"):
         res["server"] = VERSION
@@ -978,47 +978,47 @@ def reload_addon() -> str:
 
 @mcp.tool()
 def delete_drawing(page: str) -> str:
-    """Elimina una tavola TechDraw: pagina, viste, sezioni, quote e squadratura.
-    Il modello 3D non viene toccato. Si annulla con undo. Chiedi conferma prima."""
+    """Deletes a TechDraw drawing: page, views, sections, dimensions and frame.
+    The 3D model is not touched. Can be undone. Ask for confirmation first."""
     return _out(_call("delete_drawing", page))
 
 
 @mcp.tool()
 def rename_object(object: str, label: str) -> str:
-    """Cambia il nome mostrato nell'albero (Label) di una feature, sketch, Body o
-    piano. Il nome interno non cambia: riferimenti ed espressioni restano validi.
-    Usalo quando una feature, dopo le modifiche, descrive altro."""
+    """Changes the name shown in the tree (Label) of a feature, sketch, Body or
+    plane. The internal name does not change: references and expressions stay valid.
+    Use it when a feature, after changes, describes something else."""
     return _out(_call("rename_object", object, label))
 
 
 @mcp.tool()
 def set_visibility(objects: list[str], visible: bool) -> str:
-    """Mostra o nasconde oggetti: piani di riferimento (da nascondere a fine lavoro),
-    sketch, corpi. Non modifica il modello."""
+    """Shows or hides objects: reference planes (to be hidden at the end of the work),
+    sketches, bodies. Does not modify the model."""
     return _out(_call("set_visibility", objects, visible))
 
 
-# ------------------------------------------------------------ assiemi (0.7.0)
+# ------------------------------------------------------------ assemblies (0.7.0)
 
 @mcp.tool()
 def create_assembly(label: str = "Assieme") -> str:
-    """Crea un assieme (modulo Assembly di FreeCAD 1.1) nel documento attivo."""
+    """Creates an assembly (FreeCAD 1.1 Assembly module) in the active document."""
     return _out(_call("create_assembly", label))
 
 
 @mcp.tool()
 def add_part(body: str, label: str | None = None, assembly: str | None = None) -> str:
-    """Inserisce un Body nell'assieme come collegamento (il Body resta modificabile e
-    le modifiche si vedono nell'assieme). Lo stesso Body si puo' inserire piu' volte
-    (etichette Nome_1, Nome_2...). Il Body originale viene nascosto. assembly serve
-    solo se il documento ha piu' assiemi."""
+    """Inserts a Body into the assembly as a link (the Body stays editable and
+    changes are visible in the assembly). The same Body can be inserted more than once
+    (labels Name_1, Name_2...). The original Body is hidden. assembly is needed
+    only if the document has more than one assembly."""
     return _out(_call("add_part", body, label, assembly))
 
 
 @mcp.tool()
 def ground_part(part: str, assembly: str | None = None) -> str:
-    """Fissa un pezzo dell'assieme (riferimento per tutti gli altri). Serve almeno un
-    pezzo fisso. part: etichetta del pezzo (es. Flangia_1) o nome del Body."""
+    """Grounds a part of the assembly (reference for all the others). At least one
+    grounded part is needed. part: the part's label (e.g. Flange_1) or Body name."""
     return _out(_call("ground_part", part, assembly))
 
 
@@ -1026,37 +1026,37 @@ def ground_part(part: str, assembly: str | None = None) -> str:
 def add_joint(type: str, part1: str, ref1: str, part2: str, ref2: str,
               value: float | str | None = None, label: str | None = None,
               assembly: str | None = None) -> str:
-    """Vincolo tra due pezzi dell'assieme. type: Fixed, Revolute (cerniera: coassiali
-    e a contatto, rotazione libera), Cylindrical, Slider, Ball, Distance, Parallel,
-    Perpendicular, Angle. ref1/ref2: FaceN, EdgeN o VertexN del Body del pezzo,
-    trovati con find_faces/find_edges sul Body (per un foro: lo spigolo circolare sul
-    lato di contatto). value: mm per Distance, gradi per Angle; puo' essere il nome di
-    un parametro o un'espressione ("gioco", "gioco + 2"): l'assieme segue il parametro.
-    Il vincolo viene prima provato in un FreeCAD separato: se fa crashare il solutore o
-    va in conflitto con gli altri viene rifiutato senza toccare il documento. Dopo la
-    soluzione ogni vincolo e' verificato geometricamente (il solutore di FreeCAD a
-    volte dichiara risolto un assieme impossibile). Distance tra due spigoli circolari
-    e' rifiutato: puo' far crashare FreeCAD 1.1.3."""
+    """Joint between two parts of the assembly. type: Fixed, Revolute (hinge: coaxial
+    and in contact, free rotation), Cylindrical, Slider, Ball, Distance, Parallel,
+    Perpendicular, Angle. ref1/ref2: FaceN, EdgeN or VertexN of the part's Body,
+    found with find_faces/find_edges on the Body (for a hole: the circular edge on the
+    contact side). value: mm for Distance, degrees for Angle; can be the name of
+    a parameter or an expression ("gap", "gap + 2"): the assembly follows the parameter.
+    The joint is first tried in a separate FreeCAD: if it crashes the solver or
+    conflicts with the others it is refused without touching the document. After
+    solving, every joint is verified geometrically (FreeCAD's solver
+    sometimes reports an impossible assembly as solved). Distance between two circular edges
+    is refused: it can crash FreeCAD 1.1.3."""
     return _out(_call("add_joint", type, part1, ref1, part2, ref2, value, label, assembly))
 
 
 @mcp.tool()
 def solve_assembly(assembly: str | None = None) -> str:
-    """Risolve l'assieme e verifica ogni vincolo: vincoli violati, vincoli non
-    verificabili, pezzi non collegati al pezzo fisso, interferenze tra i pezzi."""
+    """Solves the assembly and verifies every joint: violated joints, joints that cannot be
+    verified, parts not connected to the grounded part, interferences between parts."""
     return _out(_call("solve_assembly", assembly))
 
 
 @mcp.tool()
 def get_assembly(assembly: str | None = None) -> str:
-    """Pezzi (con posizione), vincoli con la loro verifica, pezzi liberi,
-    interferenze. Non modifica nulla."""
+    """Parts (with position), joints with their verification, free parts,
+    interferences. Modifies nothing."""
     return _out(_call("get_assembly", assembly))
 
 
 @mcp.tool()
 def bill_of_materials(assembly: str | None = None) -> str:
-    """Distinta base: per ogni Body numero di posizione, quantita', volume e pezzi."""
+    """Bill of materials: for each Body item number, quantity, volume and parts."""
     return _out(_call("bill_of_materials", assembly))
 
 
@@ -1065,18 +1065,18 @@ def drive_joint(joint: str, value: float | None = None, start: float | None = No
                 end: float | None = None, steps: int = 12, motion: str | None = None,
                 keep: bool | None = None, clearance: bool = False,
                 assembly: str | None = None) -> str:
-    """Muove un vincolo Revolute (gradi), Slider (mm) o Cylindrical (motion "distance" o
-    "angle") e controlla le collisioni tra i pezzi che si muovono e gli altri.
-    Posizioni assolute: quella attuale e' in get_assembly (joints[].position).
-    - value: porta il vincolo a quella posizione e la mantiene (annullabile con undo);
-      keep=false per provare soltanto.
-    - start, end, steps: percorre l'intervallo a passi e alla fine torna alla partenza
-      (keep=true per restare su end). Riporta per ogni passo le interferenze nuove,
-      first_collision (passo e contact_at affinato per bisezione) e free_range.
-    clearance=true aggiunge la distanza minima a ogni passo libero (piu' lento).
-    Si muovono insieme tutti i pezzi collegati a valle del vincolo. I limiti di
-    set_joint_limits sono rispettati: una posizione fuori limite e' rifiutata.
-    Con catene chiuse la posizione dipende dal solutore: controlla reached."""
+    """Moves a Revolute (degrees), Slider (mm) or Cylindrical (motion "distance" or
+    "angle") joint and checks collisions between the moving parts and the others.
+    Absolute positions: the current one is in get_assembly (joints[].position).
+    - value: brings the joint to that position and keeps it (can be undone);
+      keep=false to just try.
+    - start, end, steps: travels the range in steps and at the end returns to the start
+      (keep=true to stay at end). Reports for each step the new interferences,
+      first_collision (step and contact_at refined by bisection) and free_range.
+    clearance=true adds the minimum distance at each free step (slower).
+    All the parts connected downstream of the joint move together. The limits of
+    set_joint_limits are enforced: a position outside the limits is refused.
+    With closed chains the position depends on the solver: check reached."""
     return _out(_call("drive_joint", joint, value, start, end, steps, motion, keep, clearance,
                       assembly))
 
@@ -1084,10 +1084,10 @@ def drive_joint(joint: str, value: float | None = None, start: float | None = No
 @mcp.tool()
 def set_joint_limits(joint: str, min: float | str | None = None, max: float | str | None = None,
                      motion: str | None = None, assembly: str | None = None) -> str:
-    """Limiti di corsa di un vincolo Revolute (gradi), Slider (mm) o Cylindrical (motion).
-    min/max: numero, nome di un parametro o espressione; None toglie quel limite.
-    Sono scritti nelle proprieta' del vincolo di FreeCAD e rispettati da drive_joint;
-    il solutore di FreeCAD 1.1.3 non li applica quando risolve l'assieme."""
+    """Travel limits of a Revolute (degrees), Slider (mm) or Cylindrical (motion) joint.
+    min/max: number, parameter name or expression; None removes that limit.
+    They are written into FreeCAD's joint properties and enforced by drive_joint;
+    FreeCAD 1.1.3's solver does not apply them when solving the assembly."""
     return _out(_call("set_joint_limits", joint, min, max, motion, assembly))
 
 
@@ -1100,18 +1100,19 @@ def create_assembly_drawing(assembly: str | None = None,
                             materials: dict | None = None, label: str | None = None,
                             exploded: str | None = None, balloon_text: str = "numero",
                             zones: bool = False) -> str:
-    """Tavola d'assieme: viste dell'assieme (default Front e Top, piu' isometrica),
-    pallini con i numeri di posizione sull'isometrica e distinta base sulla pagina
-    (Pos., Descrizione, Q.ta', Materiale) accanto al cartiglio. materials: {nome o
-    etichetta del Body: materiale}. Poi usa set_title_block, screenshot con
-    view="page" ed export_drawing come per le tavole dei pezzi. La tavola mostra
-    l'assieme nella posizione attuale (drive_joint). Distinta e pallini non si
-    aggiornano da soli: se l'assieme cambia, delete_drawing e ricrea.
-    exploded: vista esplosa per l'isometrica ("" = l'unica dell'assieme); le viste
-    ortogonali restano montate. balloon_text: numero, nome, numero_nome o etichette
-    (quelle della vista esplosa; i testi non numerici hanno il riquadro rettangolare).
-    zones: colonna Zona nella distinta con il riquadro del foglio indicato dal pallino
-    (lettera di riga e numero di colonna della griglia ISO 5457, per esempio C5)."""
+    """Assembly drawing: views of the assembly (default Front and Top, plus isometric),
+    balloons with the item numbers on the isometric and a bill of materials on the page
+    (columns Pos., Descrizione, Q.ta', Materiale = item, description, quantity, material)
+    next to the title block. materials: {Body name or label: material}. Then use
+    set_title_block, screenshot with view="page" and export_drawing as for part drawings.
+    The drawing shows the assembly in its current position (drive_joint). Bill of materials
+    and balloons do not update by themselves: if the assembly changes, delete_drawing and recreate.
+    exploded: exploded view for the isometric ("" = the assembly's only one); the
+    orthogonal views stay assembled. balloon_text: numero, nome, numero_nome or etichette
+    (number, name, number and name, or the exploded view's labels; non-numeric texts have
+    the rectangular frame).
+    zones: Zone column in the bill of materials with the sheet zone pointed to by the balloon
+    (row letter and column number of the ISO 5457 grid, for example C5)."""
     return _out(_call("create_assembly_drawing", assembly, template, views, scale, projection,
                       isometric, balloons, bom, materials, label, exploded, balloon_text, zones))
 
@@ -1122,17 +1123,17 @@ def add_gear(teeth: int, module: float, thickness_mm: float, pressure_angle_deg:
              hex_mm: float | None = None, profile_shift: float = 0.0,
              helix_angle_deg: float = 0.0, herringbone: bool = False, left_handed: bool = False,
              label: str | None = None, body: str | None = None) -> str:
-    """Ruota dentata a evolvente con la ruota di Part Design (nessun addon esterno), in
-    un Body VUOTO (create_body prima), centrata sull'origine del Body, asse Z, da z=0 a
-    thickness_mm. Riporta diametri primitivo (m*z), di testa e di piede misurati.
-    internal=true: corona a dentatura interna con anello di rim_mm. bore_mm: foro tondo;
-    hex_mm: foro esagonale (misura sui piatti). profile_shift: per il gioco, negativo
-    sulle ruote esterne e positivo sulle corone (stesso valore assoluto: gioco
-    = 2|x| m tan(alfa) per ruota). helix_angle_deg: denti elicoidali; herringbone=true:
-    spina di pesce (si autocentra, adatta alla stampa in un pezzo). Ruote esterne che
-    ingranano: versi opposti (left_handed); ruota e corona interna: stesso verso.
-    Avviso di sottotaglio se i denti sono pochi (a 25 gradi il limite e' circa 14).
-    Corone e spine di pesce richiedono decine di secondi: se la risposta e' running usa
+    """Involute gear with the Part Design gear (no external addon), in
+    an EMPTY Body (create_body first), centred on the Body's origin, Z axis, from z=0 to
+    thickness_mm. Reports measured pitch (m*z), tip and root diameters.
+    internal=true: internal ring gear with a rim_mm ring. bore_mm: round bore;
+    hex_mm: hexagonal bore (across flats). profile_shift: for backlash, negative
+    on external gears and positive on ring gears (same absolute value: backlash
+    = 2|x| m tan(alpha) per gear). helix_angle_deg: helical teeth; herringbone=true:
+    herringbone (self-centring, suitable for print-in-place). Meshing external gears:
+    opposite hands (left_handed); gear and internal ring gear: same hand.
+    Undercut warning if there are few teeth (at 25 degrees the limit is about 14).
+    Ring gears and herringbones take tens of seconds: if the response is running use
     status."""
     return _out(_call("add_gear", teeth, module, thickness_mm, pressure_angle_deg, internal,
                       rim_mm, bore_mm, hex_mm, profile_shift, helix_angle_deg, herringbone,
@@ -1141,56 +1142,56 @@ def add_gear(teeth: int, module: float, thickness_mm: float, pressure_angle_deg:
 
 @mcp.tool()
 def gear_pair(gear1: str, gear2: str, angle_deg: float = 0.0, place: bool = True) -> str:
-    """Ingranamento di due ruote di add_gear (Body, o Link in un assieme).
-    place=true: porta gear2 all'interasse (m(z1+z2)/2, con corona m(z2-z1)/2) nella
-    direzione angle_deg dal centro di gear1 al centro di gear2 e la ruota al centro del
-    gioco (la fase e' cercata per misura sulle sezioni). place=false: verifica le
-    posizioni attuali; per i Link degli assiemi riporta rotate_hint (vincolo e
-    posizione per drive_joint). Riporta ratio (z2/z1), speed_ratio, backlash_mm (gioco
-    sul primitivo), flank_clearance_mm (distanza minima tra i fianchi) e interferenze
-    del solido. Con corone e spine di pesce richiede decine di secondi (status)."""
+    """Meshing of two add_gear gears (Body, or Link in an assembly).
+    place=true: brings gear2 to the centre distance (m(z1+z2)/2, with a ring gear m(z2-z1)/2) in
+    direction angle_deg from the centre of gear1 to the centre of gear2 and rotates it to the centre of the
+    backlash (the phase is found by measurement on the sections). place=false: checks the
+    current positions; for assembly Links it reports rotate_hint (joint and
+    position for drive_joint). Reports ratio (z2/z1), speed_ratio, backlash_mm (backlash
+    on the pitch circle), flank_clearance_mm (minimum distance between the flanks) and
+    solid interferences. With ring gears and herringbones it takes tens of seconds (status)."""
     return _out(_call("gear_pair", gear1, gear2, angle_deg, place))
 
 
 @mcp.tool()
 def couple_joints(driven: str, driver: str, ratio: float | None = None, remove: bool = False,
                   assembly: str | None = None) -> str:
-    """Accoppia due vincoli dell'assieme (ingranaggi, cinghie, catene): drive_joint su
-    driver muove anche driven con driven = ratio x driver (posizioni dei vincoli),
-    anche a catena. ratio=None: calcolato dalle ruote di add_gear dei due vincoli
-    Revolute, con il segno giusto per assi e versi. Il rapporto e' applicato da
-    ClaudeCAD: il solutore di FreeCAD 1.1.3 non accoppia i vincoli meccanici.
-    Prima metti le ruote in fase (gear_pair place=false -> rotate_hint)."""
+    """Couples two assembly joints (gears, belts, chains): drive_joint on
+    driver also moves driven with driven = ratio x driver (joint positions),
+    also in chains. ratio=None: computed from the add_gear gears of the two Revolute
+    joints, with the right sign for axes and directions. The ratio is applied by
+    ClaudeCAD: FreeCAD 1.1.3's solver does not couple mechanical joints.
+    First put the gears in phase (gear_pair place=false -> rotate_hint)."""
     return _out(_call("couple_joints", driven, driver, ratio, remove, assembly))
 
 
 @mcp.tool()
 def delete_objects(names: list[str], with_dependents: bool = False, preview: bool = False) -> str:
-    """Elimina feature, sketch, piani datum, testi, Body interi (con tutto il contenuto)
-    o un assieme intero (vincoli e pezzi; i Body restano e tornano visibili).
-    SEMPRE prima preview=true (esegue in prova, riporta cosa sparisce, volumi prima e
-    dopo, errori, sketch e piani che restano senza uso, poi annulla) e chiedi conferma
-    all'utente. Se altri oggetti dipendono da quelli indicati rifiuta e li elenca;
-    with_dependents=true li elimina insieme. Una feature in mezzo alla cronologia viene
-    tolta ricollegando la successiva alla precedente. Rifiuta: foglio Parametri
-    (delete_parameter), tavole (delete_drawing), vincoli e pezzi d'assieme
-    (delete_joints, remove_part), origine del Body. Annullabile con undo."""
+    """Deletes features, sketches, datum planes, texts, whole Bodies (with all their content)
+    or a whole assembly (joints and parts; the Bodies stay and become visible again).
+    ALWAYS preview=true first (runs as a trial, reports what disappears, volumes before and
+    after, errors, sketches and planes left unused, then rolls back) and ask the user
+    for confirmation. If other objects depend on the given ones it refuses and lists them;
+    with_dependents=true deletes them together. A feature in the middle of the history is
+    removed by reconnecting the next one to the previous one. Refuses: the Parametri sheet
+    (delete_parameter), drawings (delete_drawing), assembly joints and parts
+    (delete_joints, remove_part), the Body's origin. Can be undone."""
     return _out(_call("delete_objects", names, with_dependents, preview))
 
 
 @mcp.tool()
 def delete_joints(joints: list[str], assembly: str | None = None) -> str:
-    """Elimina vincoli dell'assieme, compresi i fissaggi (GroundedJoint), per nome o
-    etichetta. Toglie gli accoppiamenti di couple_joints che li usavano, risolve e
-    riporta i pezzi rimasti liberi. Chiedi conferma prima. Annullabile con undo."""
+    """Deletes assembly joints, including groundings (GroundedJoint), by name or
+    label. Removes the couple_joints couplings that used them, solves and
+    reports the parts left free. Ask for confirmation first. Can be undone."""
     return _out(_call("delete_joints", joints, assembly))
 
 
 @mcp.tool()
 def remove_part(part: str, with_joints: bool = False, assembly: str | None = None) -> str:
-    """Toglie un pezzo (Link) dall'assieme. Con vincoli rifiuta e li elenca, salvo
-    with_joints=true (eliminati anche quelli). Il Body resta nel documento e torna
-    visibile se nessun altro pezzo lo usa. Chiedi conferma prima. Annullabile con undo."""
+    """Removes a part (Link) from the assembly. With joints it refuses and lists them, unless
+    with_joints=true (those are deleted too). The Body stays in the document and becomes
+    visible again if no other part uses it. Ask for confirmation first. Can be undone."""
     return _out(_call("remove_part", part, with_joints, assembly))
 
 
@@ -1198,23 +1199,24 @@ def remove_part(part: str, with_joints: bool = False, assembly: str | None = Non
 def create_exploded_view(assembly: str | None = None, moves: list[dict] | None = None,
                          auto: dict | None = None, labels: str | dict = "numero",
                          label: str | None = None) -> str:
-    """Vista esplosa nativa di FreeCAD (workbench Assembly, modificabile anche a mano con
-    doppio clic); l'assieme resta montato. Richiede FreeCAD con interfaccia grafica.
-    auto: {"axis": "Z" (o X, Y, -Z..., o [x,y,z]), "gap_mm": 10, "fixed": pezzo}:
-    il pezzo fisso (default quello con ground_part) resta fermo, gli altri si impilano
-    lungo l'asse con il gioco; le copie dello stesso Body alla stessa quota si muovono
-    insieme. moves (dopo auto, in ordine): {"parts": [...], "translate": [x,y,z],
-    "rotate": {"axis": "Z", "angle_deg": 30, "center": [x,y,z] (default centro dei
-    pezzi)}} oppure {"parts": [...], "radial": fattore} (1 = ogni pezzo si allontana
-    dal centro dell'assieme quanto ne dista). labels: numero, nome, numero_nome (dalla
-    distinta), nessuna, o {pezzo o Body: testo}. Riporta interferenze nella
-    configurazione esplosa, spostamento di ogni pezzo e ingombro esploso."""
+    """Native FreeCAD exploded view (Assembly workbench, also editable by hand with a
+    double-click); the assembly stays assembled. Requires FreeCAD with the graphical interface.
+    auto: {"axis": "Z" (or X, Y, -Z..., or [x,y,z]), "gap_mm": 10, "fixed": part}:
+    the grounded part (default the one set with ground_part) stays still, the others stack
+    along the axis with the gap; copies of the same Body at the same height move
+    together. moves (after auto, in order): {"parts": [...], "translate": [x,y,z],
+    "rotate": {"axis": "Z", "angle_deg": 30, "center": [x,y,z] (default the centre of the
+    parts)}} or {"parts": [...], "radial": factor} (1 = each part moves away
+    from the assembly centre by as much as its distance from it). labels: numero, nome,
+    numero_nome (number, name, number and name, from the bill of materials), nessuna (none),
+    or {part or Body: text}. Reports interferences in the exploded
+    configuration, the offset of each part and the exploded bounding box."""
     return _out(_call("create_exploded_view", assembly, moves, auto, labels, label))
 
 
 @mcp.tool()
 def get_exploded_view(view: str | None = None, assembly: str | None = None) -> str:
-    """Spostamenti, etichette, interferenze e ingombro di una vista esplosa."""
+    """Offsets, labels, interferences and bounding box of an exploded view."""
     return _out(_call("get_exploded_view", view, assembly))
 
 
@@ -1222,10 +1224,10 @@ def get_exploded_view(view: str | None = None, assembly: str | None = None) -> s
 def edit_exploded_view(view: str | None = None, add_moves: list[dict] | None = None,
                        remove_steps: list | None = None, auto: dict | None = None,
                        labels: str | dict | None = None, assembly: str | None = None) -> str:
-    """Modifica una vista esplosa. remove_steps: nomi o numeri (da 1) degli spostamenti;
-    auto: sostituisce tutti gli spostamenti con quelli automatici; add_moves: aggiunti in
-    coda (formato di create_exploded_view); labels: un modo le rifa' tutte, un
-    dizionario cambia solo i pezzi indicati. Per eliminarla: delete_objects."""
+    """Edits an exploded view. remove_steps: names or numbers (from 1) of the offsets;
+    auto: replaces all offsets with the automatic ones; add_moves: appended at
+    the end (create_exploded_view format); labels: a mode redoes them all, a
+    dictionary changes only the given parts. To delete it: delete_objects."""
     return _out(_call("edit_exploded_view", view, add_moves, remove_steps, auto, labels,
                       assembly))
 

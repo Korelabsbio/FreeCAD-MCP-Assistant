@@ -1,10 +1,10 @@
-"""Test dell'addon ClaudeCAD senza GUI.
+"""Headless tests of the ClaudeCAD addon.
 
-Esecuzione (Windows, PowerShell):
+Run (Windows, PowerShell):
     & "C:\\Program Files\\FreeCAD 1.1\\bin\\FreeCADCmd.exe" C:\\dev\\claude-cad\\tests\\run_tests.py
 
-Usa una cartella di lavoro temporanea: non tocca C:\\dev\\cad-progetti.
-Esce con codice 0 se tutti i test passano, 1 altrimenti.
+Uses a temporary working folder: does not touch C:\\dev\\cad-progetti.
+Exits with code 0 if all tests pass, 1 otherwise.
 """
 import math
 import os
@@ -68,7 +68,7 @@ def run():
     v = o.version()
     print(f"FreeCAD {v['freecad']}, addon {v['addon']}, cartella di test {WORKDIR}\n")
 
-    # --- base rettangolare
+    # --- rectangular base
     o.new_document("T")
     body = o.create_body("Staffa")["body"]
     sk = o.create_sketch(body, "XY_Plane")["sketch"]
@@ -83,7 +83,7 @@ def run():
     pad = o.pad(sk, 5, False, False, "Base")["feature"]["name"]
     check("pad 40x25x5", near(volume(pad), 5000.0), volume(pad))
 
-    # --- piano datum e foro passante
+    # --- datum plane and through hole
     dp = o.create_datum_plane(body, "XY_Plane", 5.0, 0, 0, "Piano_sopra")
     check("piano datum creato", dp["ok"], dp)
     hs = o.create_sketch(body, dp["plane"], 0, "Foro")["sketch"]
@@ -111,7 +111,7 @@ def run():
     o.recompute()
     check("volume con larghezza 50", near(volume(pk_name), 6250 - PI * 16 * 5), volume(pk_name))
 
-    # --- edit_feature: pad piu' alto, foro sul datum a z=5 non arriva in fondo
+    # --- edit_feature: taller pad, hole on the datum at z=5 does not reach the bottom
     e = o.edit_feature(pad, 8, None, None, None)
     check("edit_feature pad 5 -> 8", e["after"]["params"]["length_mm"] == 8.0, e)
     o.recompute()
@@ -138,7 +138,7 @@ def run():
     u = o.undo(1)
     check("undo elimina vincolo", o.sketch_status(sk)["dof"] == 0, u)
 
-    # --- delete_geometry su sketch di prova
+    # --- delete_geometry on a test sketch
     ts = o.create_sketch(body, "XZ_Plane", 0, "Prova")["sketch"]
     o.add_geometry(ts, [{"type": "line", "p1": [0, 0], "p2": [10, 0]},
                         {"type": "line", "p1": [10, 0], "p2": [10, 10]}])
@@ -148,12 +148,12 @@ def run():
     check("delete_geometry: resta 1 geometria", len(dg["status"]["geometry"]) == 1, dg)
     check("delete_geometry: vincoli collegati rimossi", dg["removed_constraints_count"] == 2, dg)
 
-    # --- errori attesi
+    # --- expected errors
     expect_error("pocket length senza lunghezza", lambda: o.pocket(hs, None, "length"), "ValueError")
     expect_error("vincolo inesistente", lambda: o.set_datum(sk, "non_esiste", 1), "KeyError")
     expect_error("through_all su pad", lambda: o.edit_feature(pad, None, "through_all"), "ValueError")
 
-    # --- salvataggio ed export
+    # --- saving and export
     s1 = o.save_document("prove/staffa.FCStd", False)
     check("save_document con nome", os.path.isfile(s1["path"]), s1)
     s2 = o.save_document(None, False)
@@ -171,7 +171,7 @@ def run():
     ex = o.export("prove/staffa.step", None, True, 0.05)
     check("export con overwrite", ex["ok"], ex)
 
-    # --- screenshot senza GUI: errore pulito
+    # --- screenshot without GUI: clean error
     try:
         o.screenshot()
         check("screenshot senza GUI da' errore", False)
@@ -188,7 +188,7 @@ def run_params():
     o.add_constraints(sk, RECT_C)
     pad = o.pad(sk, 5, False, False, "Base")["feature"]["name"]
 
-    # promote: crea larghezza e altezza e le collega
+    # promote: creates width and height and links them
     pr = o.promote_to_parameters(sk, None)
     names = sorted(p["name"] for p in pr["promoted"])
     check("promote_to_parameters crea larghezza e altezza", names == ["altezza", "larghezza"], pr)
@@ -199,7 +199,7 @@ def run_params():
     check("get_parameters: used_by della larghezza",
           any(u["object"] == sk for u in gp["larghezza"]["used_by"]), gp["larghezza"])
 
-    # parametro per la feature
+    # parameter for the feature
     sp = o.set_parameter("spessore", 5, "mm", "spessore piastra")
     check("set_parameter crea spessore", sp["created"], sp)
     lk = o.link_to_parameter(pad, "Length", "spessore")
@@ -209,7 +209,7 @@ def run_params():
     check("set_parameter larghezza 40 -> 60", sp["old"]["value"] == 40.0 and sp["new"]["value"] == 60.0, sp)
     check("volume 60x25x5", near(volume(pad), 7500.0), volume(pad))
 
-    # foro collegato con espressione
+    # hole linked with an expression
     dp = o.create_datum_plane(body, "XY_Plane", 2.5, 0, 0, "Piano_medio")["plane"]
     hs = o.create_sketch(body, dp, 0, "Foro")["sketch"]
     o.add_geometry(hs, [{"type": "circle", "center": [30, 12.5], "r": 3}])
@@ -233,7 +233,7 @@ def run_params():
     o.set_parameter("spessore", 8, "mm", None)
     check("foro passante con spessore 8", near(volume(pk), 80 * 25 * 8 - PI * 9 * 8), volume(pk))
 
-    # protezioni
+    # protections
     expect_error("set_datum su quota collegata", lambda: o.set_datum(sk, "larghezza", 50), "PermissionError")
     expect_error("edit_feature su Length collegata", lambda: o.edit_feature(pad, 7), "PermissionError")
     expect_error("delete_parameter usato", lambda: o.delete_parameter("spessore", False), "PermissionError")
@@ -252,7 +252,7 @@ def run_params():
     check("undo set_parameter: altezza torna 25", gp["altezza"]["value"] == 25.0, gp["altezza"])
     check("undo set_parameter: volume ripristinato", near(volume(pk), 80 * 25 * 8 - PI * 9 * 8), volume(pk))
 
-    # unlink e delete
+    # unlink and delete
     ul = o.unlink_parameter(pad, "Length")
     check("unlink Pad.Length", ul["ok"] and near(volume(pk), 80 * 25 * 8 - PI * 9 * 8), ul)
     e = o.edit_feature(pad, 6, None, None, None)
@@ -266,7 +266,7 @@ def run_params():
                                            and "expression" not in c for c in r["constraints"]), r)
     o.set_parameter("nuovo", 1, "", None)
     gp = o.get_parameters()["parameters"]
-    # righe: 2 larghezza, 3 altezza, 4 spessore (eliminato), 5 r_foro (eliminato)
+    # rows: 2 larghezza, 3 altezza, 4 spessore (deleted), 5 r_foro (deleted)
     check("nuovo parametro riusa la prima riga libera",
           any(p["name"] == "nuovo" and p["cell"] == "B4" for p in gp), gp)
 
@@ -278,7 +278,7 @@ def run_params():
     check("get_state: quota con espressione",
           feats[sk]["dimensions"]["larghezza"].get("expression") == "Parametri.larghezza", feats[sk])
 
-    # persistenza: salva, chiudi, riapri
+    # persistence: save, close, reopen
     path = o.save_document("prove/parametri.FCStd", False)["path"]
     App.closeDocument(App.ActiveDocument.Name)
     doc = App.openDocument(path)
@@ -300,7 +300,7 @@ def rect(sketch, x0, y0, w, h):
 
 
 def box(name):
-    """Documento nuovo con parallelepipedo 40x25x10 e piano datum sulla faccia superiore."""
+    """New document with a 40x25x10 box and a datum plane on the top face."""
     o.new_document(name)
     body = o.create_body("Blocco")["body"]
     sk = o.create_sketch(body, "XY_Plane")["sketch"]
@@ -322,14 +322,14 @@ def tip_name():
 
 
 def hole_centers(z=10, r=2):
-    """Centri (x, y) dei bordi circolari dei fori sulla faccia superiore, ordinati."""
+    """Centres (x, y) of the circular hole edges on the top face, sorted."""
     e = o.find_edges({"type": "circle", "axis": "z", "z": z, "radius": r}, None)["edges"]
     return sorted([round(c["center"][0], 3), round(c["center"][1], 3)] for c in e)
 
 
 def run_features():
     print("\n--- Feature (fase 4)")
-    # rivoluzione e gola
+    # revolution and groove
     o.new_document("R")
     body = o.create_body("Albero")["body"]
     sk = o.create_sketch(body, "XZ_Plane")["sketch"]
@@ -361,7 +361,7 @@ def run_features():
     check("fillet collegato a parametro: r=2", near(volume(fname), 10000 - 40 * (4 - PI)), volume(fname))
     expect_error("fillet su spigolo inesistente", lambda: o.fillet(["Edge999"], 1), "ValueError")
 
-    # smussi
+    # chamfers
     body, pad, top = box("C1")
     names = [e["name"] for e in o.find_edges({"parallel_to": "z"}, None)["edges"]]
     ch = o.chamfer(names, 2, None, None, "Smusso", None)
@@ -372,7 +372,7 @@ def run_features():
     check("chamfer 2 x 3 mm", near(volume(ch["feature"]["name"]), 10000 - 4 * 3 * 10), ch)
     expect_error("chamfer con size2 e angle", lambda: o.chamfer(names, 1, 2, 45), "ValueError")
 
-    # fori
+    # holes
     body, pad, top = box("H1")
     hs = circle_sketch(body, top, [(20, 12.5)], 3)
     h = o.hole(hs, 6, None, None, True, None, None, None, None, False, "Foro")
@@ -392,7 +392,7 @@ def run_features():
     expect_error("hole con diametro e thread", lambda: o.hole(hs, 6, "M6x1.0", 8), "ValueError")
     expect_error("hole M6 senza passo", lambda: o.hole(hs, None, "M6", 8), "ValueError")
 
-    # pattern lineare
+    # linear pattern
     body, pad, top = box("L1")
     ps = circle_sketch(body, top, [(5, 12.5)], 2)
     pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
@@ -401,7 +401,7 @@ def run_features():
     check("linear_pattern diventa il Tip", tip_name() == lp["feature"]["name"], tip_name())
     check("linear_pattern: 3 fori visti da find_edges", hole_centers() == [[5, 12.5], [15, 12.5], [25, 12.5]],
           hole_centers())
-    # diagnostica: sola direzione Y
+    # diagnostics: Y direction only
     body, pad, top = box("LY")
     ps = circle_sketch(body, top, [(20, 6)], 2)
     pk = o.pocket(ps, None, "through_all", False, False, "Foro")["feature"]["name"]
@@ -419,7 +419,7 @@ def run_features():
     expect_error("linear_pattern con length e spacing",
                  lambda: o.linear_pattern([pk], "X", 3, 20, 10), "ValueError")
 
-    # pattern polare
+    # polar pattern
     o.new_document("P2")
     body = o.create_body("Flangia")["body"]
     fs = circle_sketch(body, "XY_Plane", [(0, 0)], 20)
@@ -431,7 +431,7 @@ def run_features():
     check("polar_pattern 6 fori", near(volume(pp["feature"]["name"]), PI * 400 * 5 - 6 * PI * 4 * 5), pp)
     check("polar_pattern diventa il Tip", tip_name() == pp["feature"]["name"], tip_name())
 
-    # specchiatura
+    # mirror
     body, pad, top = box("M1")
     mid = o.create_datum_plane(body, "YZ_Plane", 20, 0, 0, "Mezzeria")["plane"]
     ps = circle_sketch(body, top, [(10, 12.5)], 2)
@@ -473,14 +473,14 @@ def run_plan():
     st = o.get_plan()["plan"]
     check("tre passi eseguiti", st["counts"]["done"] == 3, st["counts"])
 
-    # l'undo non deve toccare il piano (Meta fuori dalle transazioni)
+    # undo must not touch the plan (Meta outside transactions)
     o.undo(1)
     s3 = [s for s in o.get_plan()["plan"]["steps"] if s["id"] == "3"][0]
     check("undo toglie il raccordo", App.ActiveDocument.getObject(fl) is None)
     check("undo non riporta indietro il piano", s3["status"] == "done" and fl in s3["missing_objects"], s3)
     o.set_step_status("3", "planned", [])
 
-    # modifica manuale in mezzo: rollback rifiutato, poi forzato
+    # manual change in between: rollback refused, then forced
     d = App.ActiveDocument
     d.openTransaction("Modifica manuale")
     d.getObject(pad).Length = 12
@@ -495,7 +495,7 @@ def run_plan():
     stt = {s["id"]: s["status"] for s in rb["plan"]["steps"]}
     check("rollback: passo 1 eseguito, 2 e 3 pianificati",
           stt == {"1": "done", "2": "planned", "3": "planned"}, stt)
-    # ripristino subito dopo l'annullamento
+    # restore right after the rollback
     ok, info = o.can_restore()
     check("dopo annullamento: ripristino disponibile", ok, info)
     rs = o.restore_rolled_back_steps()
@@ -514,7 +514,7 @@ def run_plan():
     expect_error("update_plan senza passo eseguito",
                  lambda: o.update_plan("x", [{"id": "2", "title": "Foro passante r=3"}]), "PermissionError")
 
-    # persistenza nel file
+    # persistence in the file
     path = o.save_document("prove/piano.FCStd", False)["path"]
     App.closeDocument(App.ActiveDocument.Name)
     doc = App.openDocument(path)
@@ -523,8 +523,8 @@ def run_plan():
     check("dopo riapertura: piano presente",
           gp and gp["title"] == "blocco forato" and gp["steps"][0]["status"] == "done", gp)
     expect_error("dopo riapertura: rollback senza cronologia", lambda: o.rollback_to_step("1"), "RuntimeError")
-    # nuove operazioni dopo la riapertura: il passo vecchio resta non annullabile,
-    # quello nuovo si annulla senza toccare il resto
+    # new operations after reopening: the old step stays not rollbackable,
+    # the new one is rolled back without touching the rest
     steps = [{"id": s["id"], "title": s["title"]} for s in gp["steps"]] + [{"id": "4", "title": "Piano extra"}]
     o.update_plan(gp["title"], steps)
     o.set_step_status("4", "in_progress")
@@ -576,7 +576,7 @@ def run_plan_080():
     o.undo(1)
     check("annulla registrato", o.get_plan()["log"][-1]["label"].startswith("annulla: "), o.get_plan()["log"][-1])
     o.set_step_status("2", "skipped")
-    # piano concluso: un piano nuovo che non conserva i passi apre da solo la fase 2
+    # completed plan: a new plan that does not keep the steps opens phase 2 by itself
     r = o.update_plan("smussi", [{"id": "1", "title": "Smusso spigolo"}])
     check("piano concluso: fase nuova automatica",
           r["plan"]["phase"] == 2 and r.get("new_phase", {}).get("auto") is True, r)
@@ -584,7 +584,7 @@ def run_plan_080():
     check("fase precedente archiviata", len(gp["history"]) == 1 and gp["history"][0]["title"] == "blocco"
           and gp["history"][0]["counts"]["done"] == 1, gp["history"])
     check("fase nuova: registro della fase vuoto", gp["log"] == [] and gp["out_of_plan_count"] == 0, gp["log"])
-    # piano non concluso: rifiuto con l'indicazione di new_phase
+    # plan not completed: refusal pointing to new_phase
     o.set_step_status("1", "in_progress")
     try:
         o.update_plan("altro", [{"id": "1", "title": "Diverso"}])
@@ -604,7 +604,7 @@ def run_plan_080():
           d.getObject(ex) is None and d.getObject(ch) is not None and len(rb["undone"]) == 1, rb["undone"])
     check("annullamento registrato tra le altre operazioni",
           o.get_plan()["log"][-1]["label"].startswith("annulla dal passo 1"), o.get_plan()["log"][-1])
-    # persistenza
+    # persistence
     path = o.save_document("prove/fasi.FCStd", False)["path"]
     App.closeDocument(d.Name)
     doc = App.openDocument(path)
@@ -613,13 +613,13 @@ def run_plan_080():
     check("dopo riapertura: fase, fasi precedenti e registro presenti",
           gp["plan"]["phase"] == 3 and len(gp["history"]) == 2
           and gp["log"][-1]["label"].startswith("salva come"), (gp["plan"]["phase"], gp["history"], gp["log"][-2:]))
-    # limite del registro
+    # log limit
     for i in range(LOG_EXTRA):
         o._log_action(doc, f"prova {i}", "ok")
     lg = o._load_log(doc)
     check("registro limitato alle ultime voci", len(lg["entries"]) == o.LOG_MAX and lg["entries"][-1]["n"] == lg["n"],
           (len(lg["entries"]), lg["n"]))
-    # piano scritto da una versione precedente (senza fase e senza inizio del registro)
+    # plan written by a previous version (no phase and no log start)
     import json as _json
     meta = dict(doc.Meta)
     meta[o.PLAN_KEY] = _json.dumps({"title": "vecchio", "rev": 4,
@@ -676,7 +676,7 @@ def run_try_081():
           near(volume(body), vol) and near(p["lunghezza"], 120) and list(d.UndoNames) == undo_before,
           (volume(body), p["lunghezza"], d.UndoNames[:2]))
     check("prova registrata nel registro", o.get_plan()["log"][-1]["outcome"] == "prova", o.get_plan()["log"][-1])
-    # requisito scritto come relazione
+    # requirement written as a relation
     r1 = o.link_to_parameter(hs, "foro_x", "lunghezza/2 - 10 mm")
     check("collegamento: foro_x non piu' usato", r1.get("now_unused") == ["foro_x"], r1)
     o.link_to_parameter(hs, "foro_y", "larghezza/2 - 10 mm")
@@ -798,7 +798,7 @@ def run_features_090():
     r = o.helix(hp, "sketch_v", 5, None, 3, False, True, "Scanalatura")
     check("elica sottrattiva: scanalatura sul cilindro", r["ok"] and volume(b) < v0 - 50, (v0, volume(b)))
 
-    # parametri sulle feature nuove
+    # parameters on the new features
     b = block()
     top = [f["name"] for f in o.find_faces({"normal": "+z"}, b)["faces"]]
     th = o.thickness(top, 2)["feature"]["name"]
@@ -851,7 +851,7 @@ def run_text_091():
     expect_error("testo su una faccia invece che su un piano", lambda: o.add_text("F", "Pad"), "ValueError")
     r = o.add_text("F", "XY_Plane", 72, 25, 5, 3, 0.3, font="osifont-lgpl3fe")
     check("font indicato per nome", r["ok"] and r["text"]["font"] == "osifont-lgpl3fe.ttf", r["text"])
-    # modifica
+    # editing
     first = [x for x in d.Objects if x.Label == "Scritta"][0].Name
     r = o.edit_text(first, "XYZ", 6)
     check("edit_text: testo e altezza cambiati", r["ok"] and r["text"]["string"] == "XYZ"
@@ -866,7 +866,7 @@ def run_text_091():
     check("altezza del testo dal parametro", near(_text_h(d, first), 4, 0.1), _text_h(d, first))
     st = [x for x in o.get_state()["bodies"][0]["features"] if x.get("text")]
     check("get_state: testi con stringa, altezza e font", any(x["text"]["string"] == "XYZ" for x in st), st)
-    # tavola: le lettere non diventano fori
+    # drawing: the letters do not become holes
     r = o.create_drawing(b, None, ["Front", "Top"])
     top = {v["kind"]: v for v in r["views"]}["Top"]["name"]
     ad = o.auto_dimension(top)["dimensions"]
@@ -929,7 +929,7 @@ def run_assembly_100():
     expect_error("drive_joint su un vincolo Fixed", lambda: o.drive_joint(fix, 10), "ValueError")
     expect_error("drive_joint senza posizione", lambda: o.drive_joint(rev), "ValueError")
     expect_error("vincolo inesistente", lambda: o.drive_joint("Nessuno", 10), "ValueError")
-    # limiti
+    # limits
     r = o.set_joint_limits(rev, -30, 60)
     check("set_joint_limits: limiti registrati sul vincolo di FreeCAD",
           r["limits"] == {"min": -30.0, "max": 60.0} and doc.getObject(rev).EnableAngleMax
@@ -949,7 +949,7 @@ def run_assembly_100():
     expect_error("limiti con min >= max", lambda: o.set_joint_limits(rev, 50, 10), "ValueError")
     o.drive_joint(rev, 0)
 
-    # corsa con collisione: manicotto su un'asta con collare
+    # travel with collision: sleeve on a rod with a collar
     o.new_document("AC")
     doc = App.ActiveDocument
     rod = o.create_body("Asta")["body"]
@@ -985,7 +985,7 @@ def run_assembly_100():
     r = o.drive_joint(sld, None, 0, 40, 4, keep=True)
     check("corsa con keep=True: resta sulla posizione finale", r["kept"] and near(S.Placement.Base.z, 40, 1e-6), r)
     o.undo(1)
-    # vincolo con il pezzo fisso come secondo riferimento: si muove il lato del pezzo 1
+    # joint with the grounded part as second reference: part 1's side moves
     o.new_document("AI")
     doc = App.ActiveDocument
     fl = o.create_body("Flangia")["body"]
@@ -1003,11 +1003,11 @@ def run_assembly_100():
     check("pezzo fisso come secondo riferimento: si muove la ruota, la flangia resta ferma",
           r["ok"] and r["moving_parts"] == ["Ruota_1"] and near(r["final_position"], 25)
           and doc.getObject(pf["part"]).Placement.isSame(f_before, 1e-9)
-          # FreeCAD 1.1 lascia l'ordine dei riferimenti (nota dell'addon); dalla 26.3
-          # FreeCAD scambia i riferimenti mettendo per primo il lato fisso
+          # FreeCAD 1.1 keeps the order of the references (addon note); since 26.3
+          # FreeCAD swaps the references putting the fixed side first
           and ("note" in r or ca._joint_parts(doc.getObject(inv))[0].Name == pf["part"]), r)
 
-    # tavola d'assieme
+    # assembly drawing
     o.add_part(ru)
     r = o.create_assembly_drawing(None, "A4_Landscape_ISO5457_minimal", None, "auto", "First angle",
                                   True, True, True, {"Flangia": "S235JR"})
@@ -1067,7 +1067,7 @@ def run_gears_110():
     check("gear_pair: interasse 18, rapporto 2, nessuna compenetrazione",
           r["ok"] and r["center_distance_mm"] == 18 and r["ratio"] == 2 and r["speed_ratio"] == -0.5
           and not r["interference"]["interfere"], r)
-    # gioco teorico: 2 x |x| x m x tan(alfa) per la sola ruota con spostamento
+    # theoretical backlash: 2 x |x| x m x tan(alpha) for the shifted gear only
     exp = 2 * 0.2 * 1.0 * math.tan(math.radians(20))
     check("gioco misurato uguale a quello teorico (0,146 mm)", near(r["backlash_mm"], exp, 0.01)
           and r["flank_clearance_mm"] > 0.05, (r["backlash_mm"], exp))
@@ -1090,7 +1090,7 @@ def run_gears_110():
     gi = [x for x in o.get_state()["bodies"] if x["name"] == a][0].get("gear")
     check("get_state: dati della ruota", gi and gi["teeth"] == 12 and gi["module"] == 1.0, gi)
 
-    # corona interna
+    # internal ring gear
     o.new_document("GI")
     doc = App.ActiveDocument
     p = o.create_body("Satellite")["body"]
@@ -1107,7 +1107,7 @@ def run_gears_110():
     o.add_gear(36, 1.0, 3, body=small)
     expect_error("corona e ruota con meno di 8 denti di differenza", lambda: o.gear_pair(small, ring), "ValueError")
 
-    # spina di pesce
+    # herringbone
     o.new_document("GH")
     doc = App.ActiveDocument
     h1 = o.create_body("H1")["body"]
@@ -1131,7 +1131,7 @@ def run_gears_110():
     expect_error("herringbone senza angolo d'elica", lambda: o.add_gear(16, 1, 4, herringbone=True,
                  body=o.create_body("H4")["body"]), "ValueError")
 
-    # assieme: due ruote su una base, accoppiamento e corsa
+    # assembly: two gears on a base, coupling and travel
     o.new_document("GA")
     doc = App.ActiveDocument
     base = o.create_body("Base")["body"]
@@ -1252,7 +1252,7 @@ def run_delete_111():
           r["ok"] and doc.getObject(b2) is None and r["volumes_mm3"].get(b2, [0, 1])[1] is None
           and len(doc.Objects) < n0 - 5 and near(volume(b), v0), (len(doc.Objects), n0, r["volumes_mm3"]))
     check("cancellazione nel registro", o.get_plan()["log"][-1]["label"].startswith("elimina"))
-    # tavola che usa il Body: rifiuto
+    # drawing that uses the Body: refused
     o.create_drawing(b, None, ["Front"])
     try:
         o.delete_objects([b])
@@ -1262,7 +1262,7 @@ def run_delete_111():
     expect_error("anche con with_dependents la tavola va tolta con delete_drawing",
                  lambda: o.delete_objects([b], with_dependents=True), "ValueError")
 
-    # assiemi
+    # assemblies
     o.new_document("DA")
     doc = App.ActiveDocument
     fl = o.create_body("Flangia")["body"]
@@ -1313,7 +1313,7 @@ def run_exploded_112():
     print("\n--- Viste esplose (0.11.2)")
     if not App.GuiUp:
         print("SALTATA  le viste esplose richiedono la GUI di FreeCAD: verifica manuale "
-              "(tests/PROVA_VISTE_ESPLOSE.md) o test eseguiti dentro FreeCAD")
+              "(tests/EXPLODED_VIEWS_MANUAL_TEST.md) o test eseguiti dentro FreeCAD")
         expect_error("senza GUI: errore chiaro", lambda: o.create_exploded_view(auto={"axis": "Z"}),
                      "RuntimeError")
         return
@@ -1345,7 +1345,7 @@ def run_exploded_112():
     fe0 = o.find_edges({"type": "circle", "radius": 15, "z": 0}, fl)["edges"][0]["name"]
     pe0 = o.find_edges({"type": "circle", "radius": 15, "z": 0}, pe)["edges"][0]["name"]
     o.add_joint("Fixed", "Flangia_1", fe0, "Perno_1", pe0, skip_dry_run=True)
-    # tre spine alla stessa quota, sopra la flangia, a 120 gradi
+    # three pins at the same height, above the flange, at 120 degrees
     for i, name in enumerate(("Spina_1", "Spina_2", "Spina_3")):
         x = ca._part(asm, name)
         x.Placement = App.Placement(App.Vector(0, 0, 10), App.Rotation(App.Vector(0, 0, 1), 120 * i))
@@ -1483,8 +1483,8 @@ def ring(body, ro, ri, h, label):
 
 
 def bbox(name):
-    """Ingombro esatto: con la GUI la forma ha una triangolazione per la grafica
-    e BoundBox la include (qualche centesimo di mm in piu')."""
+    """Exact bounding box: with the GUI the shape has a triangulation for graphics
+    and BoundBox includes it (a few hundredths of a mm more)."""
     import Part
     shape = Part.Shape()
     shape.importBrepFromString(App.ActiveDocument.getObject(name).Shape.exportBrepToString(), False)
@@ -1653,7 +1653,7 @@ def run_drawing():
     v25 = o.find_view_edges(front, "line", "vertical")["edges"]
     check("vista aggiornata dal parametro (spessore 25)",
           v25 and all(near(e["length"], 25) for e in v25), v25)
-    if not App.GuiUp:  # con la GUI il valore della quota si aggiorna in modo asincrono
+    if not App.GuiUp:  # with the GUI the dimension value updates asynchronously
         d25 = App.ActiveDocument.getObject(dy["dimension"]).getRawValue()
         check("quota aggiornata dal parametro (spessore 25)", near(d25, 25), d25)
 
@@ -1703,7 +1703,7 @@ def run_drawing():
     if not App.GuiUp:
         expect_error("PDF senza GUI rifiutato",
                      lambda: o.export_drawing(page, "tavole/piastra.pdf"), "RuntimeError")
-    else:  # solo con la GUI (prova manuale)
+    else:  # GUI only (manual test)
         pdf = o.export_drawing(page, "tavole/piastra.pdf")
         check("export PDF (GUI)", pdf["bytes"] > 10000, pdf)
         shot = o.screenshot("page", page, 1200)
@@ -1788,7 +1788,7 @@ def run_drawing_threads():
     check("impaginazione senza problemi dopo drawing_layout 'same'", lay["problems"] == [],
           lay["problems"])
 
-    # tre quote verticali sul lato destro: lo spazio verso la vista accanto cresce
+    # three vertical dimensions on the right side: the space towards the next view grows
     before = {v["name"]: v["box"] for v in lay["views"]}
     tv_ = App.ActiveDocument.getObject(top)
     pos_before = (tv_.X.Value, tv_.Y.Value)
@@ -1831,7 +1831,7 @@ def run_robustness():
     import claudecad_rpc as rpc
     import claudecad_state
 
-    # modello: blocco 40x25 con spessore a parametro e raccordo r3 sugli spigoli superiori
+    # model: 40x25 block with parametric thickness and r3 fillet on the top edges
     o.new_document("RB")
     body = o.create_body("Blocco")["body"]
     sk = o.create_sketch(body, "XY_Plane")["sketch"]
@@ -1889,10 +1889,10 @@ def run_robustness():
     check("errore di modello trasmesso come dati strutturati",
           res["ok"] is False and res["rolled_back"] is True and "trace" not in res, res)
 
-    # --- coda: server reale su una porta di prova, svuotata a mano (niente QTimer)
-    # Dentro la GUI con l'addon installato il server dell'addon e' gia' attivo
-    # (porta 9877, svuotato dal QTimer): va fermato, altrimenti start() non apre la
-    # porta di prova e il QTimer esegue le chiamate che il test vuole far scadere.
+    # --- queue: real server on a test port, drained by hand (no QTimer)
+    # Inside the GUI with the addon installed the addon's server is already running
+    # (port 9877, drained by the QTimer): it must be stopped, otherwise start() does not open the
+    # test port and the QTimer executes the calls the test wants to time out.
     addon_server = rpc._server is not None
     if addon_server:
         rpc.stop()
@@ -1961,7 +1961,7 @@ def run_robustness():
     check("status(call_id, wait_s) aspetta la fine dell'operazione e la restituisce",
           (got["s"].get("result") or {}).get("slow") is True and got["dt"] < 2.5, (got.get("dt"), got["s"].get("result")))
 
-    # --- ricarica
+    # --- reload
     seq_before = claudecad_state.next_seq[0]
     session = o.SESSION
     o.update_plan("prova ricarica", [{"id": "1", "title": "pad prova"}])
@@ -2013,7 +2013,7 @@ def run_robustness():
     rpc.QUEUE_TIMEOUT_S = queue_timeout0
     rpc.RUN_TIMEOUTS.pop("slow_test_op", None)
     if addon_server:
-        rpc.start()  # di nuovo il server dell'addon, come prima dei test
+        rpc.start()  # the addon's server again, as before the tests
 
 
 def run_limits_063():
@@ -2046,7 +2046,7 @@ def run_limits_063():
     expect_error("align_bodies su faccia sferica: errore chiaro",
                  lambda: o.align_bodies("Body001", top2, body, sph), "ValueError")
 
-    # piastra con fori smussati: una quota per foro, anelli elencati
+    # plate with chamfered holes: one dimension per hole, rings listed
     o.new_document("SM")
     body = o.create_body("Piastra")["body"]
     sk = o.create_sketch(body, "XY_Plane")["sketch"]
@@ -2070,7 +2070,7 @@ def run_limits_063():
     check("include_concentric: quotati anche gli anelli",
           len([x for x in ad2["dimensions"] if x["kind"] == "diameter"]) == 2, ad2["dimensions"])
 
-    # tante quote: la scala non cambia
+    # many dimensions: the scale does not change
     right = sorted([e for e in o.find_view_edges(views["Top"], "circle")["edges"]
                     if e["center"][0] > 0 and e["diameter"] < 9], key=lambda e: e["center"][1])
     last = {}
@@ -2081,7 +2081,7 @@ def run_limits_063():
     check("quote che non entrano: avviso invece del cambio di scala",
           "layout_warning" in last and "NON" in last["layout_warning"]["advice"], last.get("layout_warning"))
 
-    # nomi e visibilita'
+    # names and visibility
     pad = [x.Name for x in App.ActiveDocument.Objects if x.TypeId == "PartDesign::Pad"][0]
     r = o.rename_object(pad, "Piastra base")
     check("rename_object: etichetta nuova, nome interno invariato",
@@ -2092,7 +2092,7 @@ def run_limits_063():
     o.set_visibility([dp], False)
     check("set_visibility nasconde il piano", App.ActiveDocument.getObject(dp).Visibility is False)
 
-    # cancellazione della tavola
+    # deleting the drawing
     page = d["page"]
     n_model = len([x for x in App.ActiveDocument.Objects if not x.TypeId.startswith("TechDraw::")])
     vol = volume(body)
@@ -2105,7 +2105,7 @@ def run_limits_063():
     o.undo(1)
     check("delete_drawing annullabile", App.ActiveDocument.getObject(page) is not None)
 
-    # 0.6.4: squadratura spostata (tavola creata su un altro PC) e viste non toccate
+    # 0.6.4: frame moved (drawing created on another PC) and views not touched
     import claudecad_drawing as dr
     pg = App.ActiveDocument.getObject(page)
     from types import SimpleNamespace as NS
@@ -2169,10 +2169,10 @@ def run_assembly_070():
               e.details.get("dry_run", {}).get("violated")
               and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, e.details)
 
-    # protezione dai crash: la prova in un processo separato deve accorgersi del crash
-    # del solutore e rifiutare il vincolo. Il crash e' simulato (uscita del processo nella
-    # fase di soluzione) perche' quello reale dipende dalla piattaforma: su Linux il caso
-    # Distance tra cerchi esterni fa crashare FreeCAD 1.1.3, su Windows no.
+    # crash protection: the trial in a separate process must notice the solver
+    # crash and refuse the joint. The crash is simulated (process exit in the
+    # solve phase) because the real one depends on the platform: on Linux the case
+    # Distance between outer circles crashes FreeCAD 1.1.3, on Windows it does not.
     ro = o.find_edges({"type": "circle", "radius": 25, "z": 0}, ru)["edges"][0]["name"]
     ca._TEST_SIMULATE_CRASH = True
     try:
@@ -2183,8 +2183,8 @@ def run_assembly_070():
               "crash" in str(e) and len(ca._joints(doc.getObject(a["assembly"]))) == n_j, str(e))
     finally:
         ca._TEST_SIMULATE_CRASH = False
-    # solutore senza soluzione (codice -1): vincolo rifiutato se non verificabile,
-    # accettato se la verifica geometrica lo conferma
+    # solver without a solution (code -1): joint refused if it cannot be verified,
+    # accepted if the geometric check confirms it
     saved_solve, saved_checks = ca._solve, ca.check_joints
     ca._solve = lambda asm: -1
     try:
@@ -2203,7 +2203,7 @@ def run_assembly_070():
         o.undo(1)
     finally:
         ca._solve, ca.check_joints = saved_solve, saved_checks
-    # caso reale, senza il rifiuto preventivo: crash intercettato oppure vincolo valido
+    # real case, without the preventive refusal: crash caught or valid joint
     saved = ca._KNOWN_CRASH
     ca._KNOWN_CRASH = set()
     try:
@@ -2243,7 +2243,7 @@ def run_assembly_070():
     o.undo(1)
     check("undo del vincolo Distance", r["joint"] not in [j.Name for j in ca._joints(doc.getObject(a["assembly"]))])
 
-    # interferenza: seconda ruota fissata dentro il materiale della flangia
+    # interference: second gear fixed inside the flange material
     fin = o.find_edges({"type": "circle", "radius": 15, "z": 0}, fl)["edges"][0]["name"]
     r = o.add_joint("Fixed", "Flangia_1", fin, "Ruota_2", re_)
     check("interferenza tra pezzi segnalata", any(i["part_b"] == "Ruota_2" or i["part_a"] == "Ruota_2"

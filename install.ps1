@@ -1,29 +1,29 @@
 <#
 .SYNOPSIS
-    Installa, aggiorna o disinstalla ClaudeCAD su Windows.
+    Installs, updates or uninstalls ClaudeCAD on Windows.
 
 .DESCRIPTION
-    Esegue in ordine, cambiando solo cio' che serve (si puo' rilanciare):
-      1. controlli: cartella del progetto, FreeCAD 1.1 e/o 26.3, Python 3.10+
-      2. chiusura dei server MCP 'claudecad' rimasti attivi
-      3. junction dell'addon nella cartella Mod di ogni versione di FreeCAD trovata
-      4. ambiente Python del server MCP (venv + pip install -e)
-      5. cartella di lavoro e regole di lavoro (CLAUDE.md)
-      6. registrazione del server nell'app Claude (claude_desktop_config.json)
-      7. registrazione del server in Claude Code (claude mcp add -s user)
-      8. test automatici con il FreeCADCmd di ogni versione (con -GuiTests anche dentro la GUI)
+    Runs in order, changing only what is needed (it can be rerun):
+      1. checks: project folder, FreeCAD 1.1 and/or 26.3, Python 3.10+
+      2. closing leftover 'claudecad' MCP servers
+      3. addon junction in the Mod folder of every FreeCAD version found
+      4. Python environment of the MCP server (venv + pip install -e)
+      5. working folder and working rules (CLAUDE.md)
+      6. registering the server in the Claude app (claude_desktop_config.json)
+      7. registering the server in Claude Code (claude mcp add -s user)
+      8. automated tests with each version's FreeCADCmd (with -GuiTests also inside the GUI)
 
 .PARAMETER DryRun
-    Mostra cosa farebbe, senza modificare nulla.
+    Shows what it would do, without changing anything.
 .PARAMETER Uninstall
-    Rimuove junction e registrazioni; non tocca modelli, cartella di lavoro e venv.
+    Removes junctions and registrations; does not touch models, working folder and venv.
 .PARAMETER FreeCADCmd
-    Usa solo questo FreeCADCmd invece di cercare tutte le installazioni.
+    Uses only this FreeCADCmd instead of searching for all installations.
 .PARAMETER GuiTests
-    Esegue anche i test dentro la GUI di FreeCAD (viste esplose, PDF, screenshot), per
-    ogni versione: circa 10 minuti ciascuna, FreeCAD deve essere chiuso.
+    Also runs the tests inside FreeCAD's GUI (exploded views, PDF, screenshots), for
+    each version: about 10 minutes each, FreeCAD must be closed.
 .PARAMETER Force
-    Se al posto della junction c'e' una cartella vera, la rinomina in .bak invece di fermarsi.
+    If a real folder is in place of the junction, renames it to .bak instead of stopping.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File C:\dev\claude-cad\install.ps1 -DryRun
@@ -43,9 +43,9 @@ param(
     [switch]$SkipClaudeCode
 )
 
-# "Continue": in Windows PowerShell 5.1 con "Stop" i messaggi dei programmi esterni
-# sull'output di errore diventano errori fatali. I fallimenti si controllano con
-# $LASTEXITCODE e con -ErrorAction Stop sui cmdlet critici.
+# "Continue": in Windows PowerShell 5.1 with "Stop" the messages of external programs
+# on the error output become fatal errors. Failures are checked with
+# $LASTEXITCODE and with -ErrorAction Stop on the critical cmdlets.
 $ErrorActionPreference = "Continue"
 $Repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Addon = Join-Path $Repo "addon\ClaudeCAD"
@@ -53,7 +53,7 @@ $McpDir = Join-Path $Repo "mcp_server"
 $VenvPy = Join-Path $McpDir ".venv\Scripts\python.exe"
 $Server = Join-Path $McpDir "claudecad_mcp.py"
 $ConfigTool = Join-Path $Repo "tools\claude_config.py"
-$Rules = Join-Path $Repo "docs\REGOLE_LAVORO.md"
+$Rules = Join-Path $Repo "docs\WORK_RULES.md"
 $script:Warnings = New-Object System.Collections.Generic.List[string]
 
 function Step([string]$t) { Write-Host ""; Write-Host "== $t" -ForegroundColor Cyan }
@@ -65,8 +65,8 @@ function Act([string]$desc, [scriptblock]$action) {
     if ($DryRun) { Info "[prova] $desc" } else { Info $desc; & $action }
 }
 function Run-Native([string]$exe, [object[]]$argv) {
-    # Esegue un programma esterno e restituisce $true solo se e' partito ed e' uscito con 0.
-    # ($LASTEXITCODE da solo non basta: un comando inesistente non lo aggiorna.)
+    # Runs an external program and returns $true only if it started and exited with 0.
+    # ($LASTEXITCODE alone is not enough: a non-existent command does not update it.)
     $global:LASTEXITCODE = 0
     & $exe @argv | Out-Host
     return ($? -and $LASTEXITCODE -eq 0)
@@ -79,7 +79,7 @@ Write-Host "ClaudeCAD - installazione" -ForegroundColor Cyan
 Write-Host "Progetto: $Repo"
 if ($DryRun) { Write-Host "MODALITA' DI PROVA: nessuna modifica verra' fatta" -ForegroundColor Yellow }
 
-# ------------------------------------------------------------------ 1. controlli
+# ------------------------------------------------------------------ 1. checks
 Step "1. Controlli"
 foreach ($p in @($Addon, (Join-Path $Addon "InitGui.py"), $Server, $ConfigTool, $Rules)) {
     if (-not (Test-Path $p)) { Fail "manca ${p}: lancia lo script dalla cartella del progetto claude-cad" }
@@ -89,7 +89,7 @@ $verServer = (Select-String -Path $Server -Pattern '^VERSION = "(.+)"').Matches[
 if ($verAddon -ne $verServer) { Fail "versioni incoerenti nel progetto: addon $verAddon, server $verServer" }
 Ok "progetto ClaudeCAD $verAddon"
 
-# FreeCAD: tutte le installazioni (1.1 e 26.3 possono convivere)
+# FreeCAD: all installations (1.1 and 26.3 can coexist)
 $Supported = @("1.1", "26.3")
 $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA "Programs"))
 $cands = @()
@@ -104,7 +104,7 @@ else {
 }
 $cands = @($cands | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { [IO.Path]::GetFullPath($_) } | Select-Object -Unique)
 if ($cands.Count -eq 0) {
-    # diagnostica: cosa e' stato controllato e cosa c'era
+    # diagnostics: what was checked and what was there
     foreach ($root in $roots) {
         if (-not $root) { continue }
         if (-not (Test-Path $root)) { Info "cercato in $root (cartella inesistente)"; continue }
@@ -169,7 +169,7 @@ if (-not $SysPy -and (Get-Command python -ErrorAction SilentlyContinue)) {
 }
 if (-not $SysPy -and -not $Uninstall) { Fail "serve Python 3.10 o successivo: winget install Python.Python.3.12" }
 
-# ------------------------------------------------------------------ 2. server vecchi
+# ------------------------------------------------------------------ 2. old servers
 Step "2. Server MCP 'claudecad' attivi"
 $procs = @(Get-CimInstance Win32_Process -Filter "Name like 'python%'" |
     Where-Object { $_.CommandLine -like "*claudecad_mcp*" })
@@ -240,7 +240,7 @@ if (-not $Uninstall) {
         else { Fail "il pacchetto mcp non si importa nel venv" }
     }
 
-    # -------------------------------------------------------------- 5. cartella di lavoro
+    # -------------------------------------------------------------- 5. working folder
     Step "5. Cartella di lavoro e regole"
     if (Test-Path $Workspace) { Ok "$Workspace presente" }
     else { Act "creo $Workspace" { New-Item -ItemType Directory -Force -Path $Workspace -ErrorAction Stop | Out-Null } }
@@ -253,15 +253,15 @@ if (-not $Uninstall) {
     } else { Ok "CLAUDE.md aggiornato" }
 }
 
-# ------------------------------------------------------------------ 6. app Claude
+# ------------------------------------------------------------------ 6. Claude app
 if (-not $SkipDesktop) {
     Step "6. App Claude (claude_desktop_config.json)"
-    # Posizioni note del file (l'app le ha cambiate tra una versione e l'altra):
-    #   %LOCALAPPDATA%\Claude-Data\claude_<id>\                         (versioni recenti)
-    #   %LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\  (pacchetto, versioni precedenti)
-    #   %APPDATA%\Claude\                                                (installazione classica)
-    # Si usa solo un file esistente, il piu' recente. L'installer non crea mai il file:
-    # se lo creasse nella cartella sbagliata, l'app non lo leggerebbe.
+    # Known locations of the file (the app changed them from one version to another):
+    #   %LOCALAPPDATA%\Claude-Data\claude_<id>\                         (recent versions)
+    #   %LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\  (package, older versions)
+    #   %APPDATA%\Claude\                                                (classic install)
+    # Only an existing file is used, the most recent one. The installer never creates the file:
+    # if it created it in the wrong folder, the app would not read it.
     $cand = @()
     foreach ($d in @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "Claude-Data") -Directory -Filter "claude_*" -ErrorAction SilentlyContinue)) {
         $cand += Join-Path $d.FullName "claude_desktop_config.json"
@@ -288,8 +288,8 @@ if (-not $SkipDesktop) {
         Warn "l'app Claude e' aperta: chiudila con Quit (icona nell'area di notifica) e rilancia l'installer. Configurazione non modificata"
         $targets = @()
     }
-    # @( ... ) attorno all'if: un elenco di un solo elemento restituito da un if viene
-    # "srotolato" in stringa, e $toolPy[0] diventerebbe il primo carattere del percorso
+    # @( ... ) around the if: a single-element list returned by an if is
+    # "unrolled" into a string, and $toolPy[0] would become the first character of the path
     $toolPy = @(if (Test-Path $VenvPy) { $VenvPy } else { $SysPy })
     if (-not $toolPy -and $targets.Count -gt 0) {
         Warn "nessun Python disponibile per modificare la configurazione dell'app: passo saltato"
@@ -385,7 +385,7 @@ if (-not $Uninstall -and -not $SkipTests) {
     }
 }
 
-# ------------------------------------------------------------------ riepilogo
+# ------------------------------------------------------------------ summary
 Step "Riepilogo"
 if ($script:Warnings.Count -eq 0) { Ok "nessun avviso" }
 else { $script:Warnings | ForEach-Object { Write-Host "   !!  $_" -ForegroundColor Yellow } }

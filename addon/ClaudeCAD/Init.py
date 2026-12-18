@@ -1,1 +1,1 @@
-# ClaudeCAD - parte non grafica (nessuna inizializzazione necessaria)
+# ClaudeCAD - non-GUI part (no initialisation needed)

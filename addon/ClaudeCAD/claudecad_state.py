@@ -1,8 +1,8 @@
-"""Stato di sessione che deve sopravvivere alla ricarica dell'addon.
+"""Session state that must survive reloading the addon.
 
-Questo modulo non viene mai ricaricato da reload_addon: il codice di sessione e
-la numerazione delle transazioni restano gli stessi, cosi' annullamento e
-ripristino dei passi del piano continuano a funzionare dopo una ricarica.
+This module is never reloaded by reload_addon: the session code and the
+transaction numbering stay the same, so rollback and restore of plan steps
+keep working after a reload.
 """
 import uuid
 

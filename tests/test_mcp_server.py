@@ -1,10 +1,10 @@
-"""Test del server MCP senza FreeCAD: un finto addon XML-RPC con un'operazione lenta.
+"""MCP server test without FreeCAD: a fake XML-RPC addon with a slow operation.
 
-Esecuzione (Windows, PowerShell):
+Run (Windows, PowerShell):
     C:\\dev\\claude-cad\\mcp_server\\.venv\\Scripts\\python.exe C:\\dev\\claude-cad\\tests\\test_mcp_server.py
 
-Verifica che uno strumento risponda entro il limite anche se FreeCAD non ha finito
-(ticket) e che status(ticket) restituisca poi il risultato.
+Checks that a tool responds within the limit even if FreeCAD has not finished
+(ticket) and that status(ticket) then returns the result.
 """
 import json
 import os

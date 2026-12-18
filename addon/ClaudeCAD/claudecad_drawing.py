@@ -1,12 +1,12 @@
-"""Messe in tavola TechDraw (0.6.0).
+"""TechDraw drawings (0.6.0).
 
-Viste in un gruppo di proiezioni (DrawProjGroup) con distribuzione manuale:
-la scala e le posizioni le calcola questo modulo a partire dagli ingombri del
-solido, cosi' il risultato non dipende dal calcolo delle linee nascoste, che con
-la GUI di FreeCAD gira in un thread separato.
+Views in a projection group (DrawProjGroup) with manual placement:
+scale and positions are computed by this module from the solid's bounding
+box, so the result does not depend on the hidden-line computation, which with
+FreeCAD's GUI runs in a separate thread.
 
-Coordinate delle viste: 2D, non in scala, origine al centro della vista, y verso
-l'alto. Coordinate della pagina: mm, origine in basso a sinistra, y verso l'alto.
+View coordinates: 2D, unscaled, origin at the centre of the view, y pointing
+up. Page coordinates: mm, origin at the bottom left, y pointing up.
 """
 import datetime
 import json
@@ -19,7 +19,7 @@ import FreeCAD as App
 
 
 class _Ops:
-    """Accesso pigro a claudecad_ops (che importa questo modulo alla fine)."""
+    """Lazy access to claudecad_ops (which imports this module at the end)."""
 
     def __getattr__(self, name):
         import claudecad_ops
@@ -34,18 +34,18 @@ DEFAULT_AUTHOR = "Kore Anodos"
 ISO_SCALES = (50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001)  # ISO 5455
 PROJECTIONS = ("First angle", "Third angle")
 VIEW_NAMES = ("Front", "Top", "Right", "Left", "Bottom", "Rear")
-GAP = 22.0      # mm di pagina tra le viste (spazio per due file di quote)
-MARGIN = 8.0    # mm tra le viste e il bordo dell'area utile
-DIM_STEP = 7.0  # mm tra file di quote parallele
+GAP = 22.0      # page mm between views (room for two rows of dimensions)
+MARGIN = 8.0    # mm between the views and the edge of the usable area
+DIM_STEP = 7.0  # mm between parallel rows of dimensions
 DIM_FIRST = 8.0
-ROUND_EXTRA = 5.0  # le etichette di diametri e raggi sono inclinate: piu' spazio
-LABEL_W, LABEL_H = 14.0, 6.0  # ingombro approssimato di un'etichetta di quota
-THREAD_WEIGHT = 0.25  # linea sottile dell'arco di 3/4 (ISO 6410)
+ROUND_EXTRA = 5.0  # diameter and radius labels are slanted: more room
+LABEL_W, LABEL_H = 14.0, 6.0  # approximate size of a dimension label
+THREAD_WEIGHT = 0.25  # thin line of the 3/4 arc (ISO 6410)
 DIM_TYPES = ("Distance", "DistanceX", "DistanceY", "Radius", "Diameter", "Angle")
 SECTION_DIRS = ("right", "left", "up", "down")
 META = "ClaudeCAD.drawing."
 
-# cella (colonna, riga) di ogni vista; riga positiva = in alto
+# cell (column, row) of each view; positive row = up
 CELLS = {
     "First angle": {"Front": (0, 0), "Top": (0, -1), "Bottom": (0, 1), "Right": (-1, 0),
                     "Left": (1, 0), "Rear": (2, 0)},
@@ -54,7 +54,7 @@ CELLS = {
 }
 ISO_CELLS = ((1, 1), (1, -1), (-1, 1), (-1, -1), (1, 0), (2, 0), (2, 1), (2, -1), (-2, 0))
 
-# nomi dei campi del cartiglio: chiave di comodo -> nomi possibili nei modelli
+# title block field names: convenience key -> possible names in the templates
 FIELD_ALIASES = {
     "title": ("title",),
     "author": ("creator", "created_by", "author", "author_name", "drawn_by"),
@@ -69,22 +69,22 @@ FIELD_ALIASES = {
     "sheet": ("sheet_number", "sheet"),
     "language": ("language_code",),
 }
-# campi con valori d'esempio nei modelli ISO, svuotati alla creazione
+# fields with sample values in the ISO templates, cleared on creation
 EXAMPLE_FIELDS = ("approval_person", "part_material", "drawing_number", "revision_index",
                   "legal_owner_1", "legal_owner_2", "legal_owner_3", "legal_owner_4",
                   "supplementary_title_1", "supplementary_title_2", "responsible_department",
                   "document_status")
 
 
-# ---------------------------------------------------------------- utilita'
+# ---------------------------------------------------------------- utilities
 
 def _gui_up():
     return bool(getattr(App, "GuiUp", False))
 
 
 def _wait_views(views, timeout=30.0):
-    """Con la GUI le linee nascoste si calcolano in un thread (QtConcurrent):
-    aspetta che il pool di thread sia fermo e che ogni vista abbia geometria."""
+    """With the GUI hidden lines are computed in a thread (QtConcurrent):
+    waits until the thread pool is idle and every view has geometry."""
     if not _gui_up():
         return True
     from PySide import QtCore, QtGui
@@ -104,9 +104,9 @@ def _wait_views(views, timeout=30.0):
 
 
 def _refresh_views(views):
-    """Con la GUI, un ricalcolo che arriva mentre il thread delle linee nascoste
-    lavora ancora viene saltato e la vista resta con la geometria precedente
-    (per esempio con la scala vecchia). Dopo l'attesa si forza un ricalcolo."""
+    """With the GUI, a recompute that arrives while the hidden-line thread is
+    still working is skipped and the view keeps the previous geometry
+    (for example the old scale). After waiting, a recompute is forced."""
     if not _gui_up():
         return True
     _wait_views(views)
@@ -124,7 +124,7 @@ def _ensure_fresh(v):
 
 
 def _stale(v):
-    """Geometria non coerente con l'ingombro atteso (tipicamente scala vecchia)."""
+    """Geometry not consistent with the expected size (typically an old scale)."""
     try:
         ext = _extent(v, 0)
         w, _ = _view_size(v)
@@ -161,7 +161,7 @@ def _load(doc, page):
     if not raw:
         raise ValueError(f"{page.Name} non e' stata creata con create_drawing")
     spec = json.loads(raw)
-    # Meta non segue l'undo: toglie le viste che non esistono piu'
+    # Meta does not follow undo: removes the views that no longer exist
     spec["cells"] = {n: c for n, c in spec["cells"].items() if doc.getObject(n) is not None}
     spec.pop("dims", None)
     return spec
@@ -202,7 +202,7 @@ def _template_path(name):
 
 
 def _template_frames(path):
-    """Area di disegno e cartiglio dal file SVG (coordinate SVG: y verso il basso)."""
+    """Drawing area and title block from the SVG file (SVG coordinates: y pointing down)."""
     txt = open(path, encoding="utf-8").read()
     vb = re.search(r'viewBox="([\d.\s-]+)"', txt)
     w, h = (float(x) for x in vb.group(1).split()[2:4])
@@ -218,8 +218,8 @@ def _template_frames(path):
     frame = rect("drawing_space_frame") or [20.0, 10.0, w - 30.0, h - 20.0]
     title = rect("title_block_frame")
     if title:
-        # i modelli ISO hanno etichette e simbolo di proiezione sopra il cartiglio:
-        # la zona riservata parte dal testo piu' alto della meta' inferiore del foglio
+        # ISO templates have labels and the projection symbol above the title block:
+        # the reserved zone starts at the highest text in the lower half of the sheet
         low = []
         for tag in re.findall(r'<text\b[^>]*>', txt):
             mx = re.search(r'\bx="([\d.]+)"', tag)
@@ -236,10 +236,10 @@ def _template_frames(path):
 
 
 def _page_template_path(page):
-    """File SVG della squadratura. Template e' il percorso sul PC dove la tavola e'
-    stata creata: su un altro PC o dopo una reinstallazione puo' non esistere.
-    Si usano allora la copia inclusa nel documento (PageResult) o il modello con lo
-    stesso nome nella cartella dei modelli di questa installazione."""
+    """SVG file of the frame. Template is the path on the PC where the drawing was
+    created: on another PC or after a reinstall it may not exist.
+    In that case the copy included in the document (PageResult) or the template with the
+    same name in this installation's templates folder is used."""
     t = page.Template
     candidates = [getattr(t, "Template", ""), getattr(t, "PageResult", "")]
     base = os.path.basename(str(getattr(t, "Template", "")).replace("\\", "/"))
@@ -252,8 +252,8 @@ def _page_template_path(page):
 
 
 def _usable_area(path):
-    """Rettangolo utile in coordinate di pagina (x0, y0, x1, y1): l'area di disegno
-    senza la fascia orizzontale occupata dal cartiglio."""
+    """Usable rectangle in page coordinates (x0, y0, x1, y1): the drawing area
+    without the horizontal band taken by the title block."""
     w, h, (fx, fy, fw, fh), title = _template_frames(path)
     x0, x1 = fx + MARGIN, fx + fw - MARGIN
     y_top = h - fy - MARGIN
@@ -268,7 +268,7 @@ def _vec(v):
 
 
 def _size(shape, direction, xdir):
-    """Ingombro 2D non in scala di un solido visto lungo direction."""
+    """Unscaled 2D size of a solid seen along direction."""
     d = App.Vector(direction).normalize()
     x = App.Vector(xdir).normalize()
     up = d.cross(x).normalize()
@@ -284,7 +284,7 @@ def _size(shape, direction, xdir):
 
 
 def _src_shape(s):
-    """Forma di una sorgente; per una vista esplosa la forma esplosa calcolata da FreeCAD."""
+    """Shape of a source; for an exploded view, the exploded shape computed by FreeCAD."""
     if hasattr(getattr(s, "Proxy", None), "getExplodedShape"):
         try:
             return s.Proxy.getExplodedShape(s)
@@ -307,10 +307,10 @@ def _view_size(v):
     return _size(_source_shape(v), v.Direction, v.XDirection)
 
 
-# ---------------------------------------------------------------- impaginazione
+# ---------------------------------------------------------------- layout
 
 def _grid(doc, page, cells, scale=None):
-    """Scala e centri di colonne e righe per un insieme di celle {vista: (c, r)}."""
+    """Scale and centres of columns and rows for a set of cells {view: (c, r)}."""
     path = _page_template_path(page)
     x0, y0, x1, y1 = _usable_area(path)
     sizes = {name: _view_size(doc.getObject(name)) for name in cells}
@@ -318,9 +318,9 @@ def _grid(doc, page, cells, scale=None):
     rows = sorted({r for c, r in cells.values()}, reverse=True)
     colw = {c: max(sizes[n][0] for n, (cc, r) in cells.items() if cc == c) for c in cols}
     rowh = {r: max(sizes[n][1] for n, (c, rr) in cells.items() if rr == r) for r in rows}
-    # spazio tra colonne e righe: almeno GAP, di piu' se le quote gia' presenti
-    # sui lati affacciati lo richiedono (gli scostamenti delle quote sono in mm di
-    # pagina, quindi non dipendono dalla scala)
+    # space between columns and rows: at least GAP, more if the dimensions already present
+    # on the facing sides require it (dimension offsets are in page mm,
+    # so they do not depend on the scale)
     need = {n: _dim_needs(page, doc.getObject(n)) for n in cells}
 
     def side_need(names, side):
@@ -333,7 +333,7 @@ def _grid(doc, page, cells, scale=None):
                      side_need([n for n, (c, rr) in cells.items() if rr == rows[i + 1]], "top") + 4.0)
               for i, r in enumerate(rows[:-1])}
 
-    # quote sui lati esterni del blocco: anche loro devono stare nell'area utile
+    # dimensions on the outer sides of the block: they must fit in the usable area too
     out_l = side_need([n for n, (c, r) in cells.items() if c == cols[0]], "left")
     out_r = side_need([n for n, (c, r) in cells.items() if c == cols[-1]], "right")
     out_t = side_need([n for n, (c, r) in cells.items() if r == rows[0]], "top")
@@ -352,7 +352,7 @@ def _grid(doc, page, cells, scale=None):
         s = scale
     tw, th = extent(s)
     fit = tw <= avail_w + 1e-6 and th <= avail_h + 1e-6
-    # centri di colonne e righe, blocco centrato nell'area utile
+    # centres of columns and rows, block centred in the usable area
     cx, x = {}, x0 + (avail_w - tw) / 2 + out_l
     for c in cols:
         cx[c] = x + s * colw[c] / 2
@@ -365,8 +365,8 @@ def _grid(doc, page, cells, scale=None):
 
 
 def _best_cell(doc, page, spec, name, candidates):
-    """Tra le celle libere candidate sceglie quella che permette la scala piu'
-    grande; a parita' vale l'ordine dei candidati."""
+    """Among the candidate free cells picks the one that allows the largest
+    scale; on a tie the order of the candidates wins."""
     used = {tuple(c) for c in spec["cells"].values()}
     best = None
     for cell in candidates:
@@ -382,8 +382,8 @@ def _best_cell(doc, page, spec, name, candidates):
 
 
 def _layout(doc, page, spec, scale=None):
-    """Sceglie la scala (la piu' grande della serie ISO 5455 che entra) e mette
-    ogni vista nella sua cella. Restituisce (scala, entra)."""
+    """Picks the scale (the largest of the ISO 5455 series that fits) and puts
+    each view in its cell. Returns (scale, fits)."""
     cells = {name: tuple(c) for name, c in spec["cells"].items()}
     views = {name: doc.getObject(name) for name in cells}
     s, fit, cx, cy = _grid(doc, page, cells, scale)
@@ -392,9 +392,9 @@ def _layout(doc, page, spec, scale=None):
         old = v.getScale()
         if old > 0 and abs(old - s) > 1e-9:
             _rescale_dims(page, v, old, s)
-    # Ogni assegnazione, anche con lo stesso valore, segna la vista da ricalcolare;
-    # il ricalcolo di una vista ricalcola anche tutte le sue quote, e su un pezzo con
-    # molte quote costa decine di secondi. Si assegna solo cio' che cambia.
+    # Every assignment, even with the same value, marks the view for recompute;
+    # recomputing a view also recomputes all its dimensions, and on a part with
+    # many dimensions it costs tens of seconds. Only what changes is assigned.
     _set(group, "AutoDistribute", False)
     _set(group, "ScaleType", "Custom")
     _set(group, "Scale", s)
@@ -417,7 +417,7 @@ def _layout(doc, page, spec, scale=None):
 
 
 def _set(obj, prop, value):
-    """Assegna solo se il valore cambia (vedi _layout)."""
+    """Assigns only if the value changes (see _layout)."""
     cur = getattr(obj, prop)
     cur = getattr(cur, "Value", cur)
     if isinstance(value, (int, float)) and not isinstance(value, bool) \
@@ -446,7 +446,7 @@ def _view_dims(page, v):
 
 
 def _dim_side(v, d, s=None):
-    """Lato della vista su cui sta l'etichetta e distanza dal bordo (mm di pagina)."""
+    """Side of the view where the label sits and distance from the edge (page mm)."""
     s = v.getScale() if s is None else s
     w, h = _view_size(v)
     x, y = d.X.Value, d.Y.Value
@@ -462,7 +462,7 @@ def _dim_side(v, d, s=None):
 
 
 def _dim_needs(page, v):
-    """Spazio occupato dalle quote su ogni lato della vista (mm di pagina)."""
+    """Space taken by dimensions on each side of the view (page mm)."""
     need = {"top": 0.0, "bottom": 0.0, "left": 0.0, "right": 0.0}
     for d in _view_dims(page, v):
         side, off = _dim_side(v, d)
@@ -472,8 +472,8 @@ def _dim_needs(page, v):
 
 
 def _free_offset(page, v, side, base, exclude=None):
-    """Prima fila libera su un lato: le quote non si sovrappongono anche dopo
-    undo o cancellazioni, perche' si guarda dove stanno davvero."""
+    """First free row on a side: dimensions do not overlap even after
+    undo or deletions, because it looks at where they actually are."""
     used = []
     for d in _view_dims(page, v):
         if exclude is not None and d.Name == exclude.Name:
@@ -490,7 +490,7 @@ def _free_offset(page, v, side, base, exclude=None):
 
 
 def _rescale_dims(page, v, s_old, s_new):
-    """Cambio di scala: le quote restano alla stessa distanza dal bordo della vista."""
+    """Scale change: dimensions stay at the same distance from the view's edge."""
     w, h = _view_size(v)
     k = s_new / s_old
     for d in _view_dims(page, v):
@@ -516,7 +516,7 @@ def _view_center(doc, spec, v):
 
 
 def _view_boxes(doc, spec):
-    """Rettangolo di ogni vista sulla pagina (x0, y0, x1, y1)."""
+    """Rectangle of each view on the page (x0, y0, x1, y1)."""
     group = doc.getObject(spec["group"])
     out = {}
     for name in spec["cells"]:
@@ -598,7 +598,7 @@ def _layout_report(doc, page, spec):
     }
 
 
-# ---------------------------------------------------------------- cartiglio
+# ---------------------------------------------------------------- title block
 
 def _author():
     a = App.ParamGet(o.PARAM_PATH).GetString("Author", "")
@@ -634,14 +634,14 @@ def _set_fields(template, values):
     return texts
 
 
-# ---------------------------------------------------------------- strumenti
+# ---------------------------------------------------------------- tools
 
 def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto",
                    projection="First angle", hidden_lines=True, isometric=False, label=None,
                    _sources=None, _title=None, _iso_sources=None):
-    """_sources/_title/_iso_sources: uso interno (tavola d'assieme: i pezzi
-    dell'assieme; l'isometrica puo' mostrare la vista esplosa)."""
-    import TechDraw  # noqa: F401  (registra i tipi TechDraw)
+    """_sources/_title/_iso_sources: internal use (assembly drawing: the assembly's
+    parts; the isometric can show the exploded view)."""
+    import TechDraw  # noqa: F401  (registers the TechDraw types)
     template = template or DEFAULT_TEMPLATE
     projection = projection or "First angle"
     views = list(views or ["Front", "Top", "Right"])
@@ -694,7 +694,7 @@ def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto
                 "projection": projection, "dims": {}, "scale_fixed": fixed}
         if isometric:
             cells[iso.Name] = _best_cell(doc, page, spec, iso.Name, ISO_CELLS)
-        s, fit = _layout(doc, page, spec, fixed)  # prima del ricalcolo: scala definitiva
+        s, fit = _layout(doc, page, spec, fixed)  # before the recompute: final scale
         _save(doc, page, spec)
         doc.recompute()
         texts = dict(tpl.EditableTexts)
@@ -713,7 +713,7 @@ def create_drawing(body=None, template=DEFAULT_TEMPLATE, views=None, scale="auto
     doc = o._doc()
     views_ok = _refresh_views([doc.getObject(n) for n in spec["cells"]])
     if _gui_up():
-        _show_page(page)  # apre la pagina nella GUI
+        _show_page(page)  # opens the page in the GUI
     report = _layout_report(doc, page, spec)
     if _template_frames(tpath)[3] is None and not re.search(r"blank|notitleblock", tpath):
         report["warning"] = ("cartiglio non riconosciuto in questo modello: l'impaginazione "
@@ -788,8 +788,8 @@ def _view_edges(v, include_hidden=False):
 
 def find_view_edges(view, kind=None, orientation=None, min_length=None, radius=None,
                     include_hidden=False, include_vertices=False):
-    """Spigoli di una vista in coordinate 2D non in scala (origine al centro della
-    vista, y in alto): non sono le coordinate del modello."""
+    """Edges of a view in unscaled 2D coordinates (origin at the centre of the
+    view, y up): they are not the model coordinates."""
     v = _view(view)
     ready = _ensure_fresh(v)
     tmap = _thread_map(v)
@@ -834,15 +834,15 @@ def _ref_point(v, ref):
 
 
 def _place_dimension(doc, page, spec, v, d, dtype, refs):
-    """Quote lineari fuori dalla vista, nella prima fila libera del lato piu'
-    vicino; diametri e raggi in una fascia sotto la vista."""
+    """Linear dimensions outside the view, in the first free row of the nearest
+    side; diameters and radii in a band below the view."""
     s = v.getScale()
     w, h = _view_size(v)
     pts = [_ref_point(v, r) for r in refs]
     mid = pts[0][0] if len(pts) == 1 else (pts[0][0] + pts[1][0]) * 0.5
     if dtype in ("Radius", "Diameter", "Angle"):
-        # etichetta sotto la vista, linea di richiamo a 45 gradi verso l'esterno:
-        # le linee della stessa meta' della vista sono parallele e non si incrociano
+        # label below the view, leader line at 45 degrees outwards:
+        # the lines of the same half of the view are parallel and do not cross
         off = _free_offset(page, v, "bottom", DIM_FIRST + ROUND_EXTRA, exclude=d)
         depth = s * h / 2 + off + s * mid.y
         sgn = 1.0 if mid.x >= 0 else -1.0
@@ -870,7 +870,7 @@ def _place_dimension(doc, page, spec, v, d, dtype, refs):
 
 
 def move_dimension(dimension, dx=0.0, dy=0.0):
-    """Sposta l'etichetta di una quota di (dx, dy) mm sulla pagina."""
+    """Moves a dimension's label by (dx, dy) mm on the page."""
     d = o._obj(dimension)
     if not d.isDerivedFrom("TechDraw::DrawViewDimension"):
         raise ValueError(f"{dimension} non e' una quota")
@@ -963,9 +963,9 @@ def add_dimension(view, type, refs, label=None):
 
 
 def _measure(v, dtype, refs):
-    """Valore della quota calcolato dalla geometria della vista (non in scala).
-    Con la GUI getRawValue() puo' restituire per qualche istante un valore
-    calcolato sulla geometria precedente: questo calcolo non ne dipende."""
+    """Dimension value computed from the view geometry (unscaled).
+    With the GUI getRawValue() can briefly return a value computed on the
+    previous geometry: this computation does not depend on it."""
     if dtype in ("Radius", "Diameter"):
         r = v.getEdgeByIndex(int(refs[0][4:])).Curve.Radius
         return r if dtype == "Radius" else 2 * r
@@ -1003,7 +1003,7 @@ def type_name(e):
 
 
 def _thread_label(h):
-    """Designazione ISO: M8 per il passo grosso, M10×1 per il passo fine."""
+    """ISO designation: M8 for coarse pitch, M10×1 for fine pitch."""
     m = re.match(r"^M(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$", h.ThreadSize)
     if not m:
         return h.ThreadSize, None
@@ -1015,10 +1015,10 @@ def _thread_label(h):
 
 
 def _thread_map(v):
-    """Cerchi della vista che sono fori filettati (feature Hole con Threaded):
-    lista di (centro 2D, diametro di preforatura, designazione, diametro nominale,
-    passante, nome della feature). Copre i fori disegnati negli sketch delle Hole,
-    non le loro copie create da pattern o specchiature."""
+    """Circles of the view that are threaded holes (Hole feature with Threaded):
+    list of (2D centre, tap-drill diameter, designation, nominal diameter,
+    through, feature name). Covers the holes drawn in the Holes' sketches,
+    not their copies created by patterns or mirrors."""
     out = []
     try:
         origin = v.projectPoint(v.getGeometricCenter())
@@ -1058,18 +1058,18 @@ def _thread_of(tmap, info):
 
 
 def _thread_arc(v, info, nominal):
-    """Arco sottile di 3/4 al diametro nominale (rappresentazione ISO 6410 del
-    foro filettato visto in pianta); non lo duplica se esiste gia'."""
+    """Thin 3/4 arc at the nominal diameter (ISO 6410 representation of a
+    threaded hole seen in plan); does not duplicate it if it already exists."""
     cx, cy = info["center"]
     r = nominal / 2
     for ce in v.CosmeticEdges:
         c = ce.Center
         if abs(c.x - cx) < 0.05 and abs(c.y - cy) < 0.05 and abs(ce.Radius - r) < 0.05:
             return None
-    # FreeCAD 1.1 ricava il tipo di linea degli spigoli cosmetici dalla preferenza
-    # CenterLineStyle (tratteggiata) al momento della creazione, e lo stile passato
-    # da Python non lo cambia: la preferenza viene messa a "continua" per la sola
-    # creazione e poi ripristinata.
+    # FreeCAD 1.1 derives the line type of cosmetic edges from the CenterLineStyle
+    # preference (dashed) at creation time, and the style passed
+    # from Python does not change it: the preference is set to "continuous" only for
+    # the creation and then restored.
     grp = App.ParamGet("User parameter:BaseApp/Preferences/Mod/TechDraw/Decorations")
     had = "CenterLineStyle" in grp.GetInts()
     old = grp.GetInt("CenterLineStyle", 2)
@@ -1084,8 +1084,8 @@ def _thread_arc(v, info, nominal):
 
 
 def _center_vertex(v, center):
-    """Vertice cosmetico nel centro di un cerchio (TechDraw misura la distanza tra
-    due cerchi da bordo a bordo, non tra i centri). Restituisce 'VertexN'."""
+    """Cosmetic vertex at the centre of a circle (TechDraw measures the distance between
+    two circles from edge to edge, not between centres). Returns 'VertexN'."""
     def find():
         i = 0
         while True:
@@ -1114,9 +1114,9 @@ LAYOUT_ADVICE = ("le quote chiedono piu' spazio o escono dall'area utile: le vis
 
 
 def _check_layout(doc, page):
-    """Dopo nuove quote: nessuno spostamento automatico delle viste (spostare una
-    vista la ricalcola insieme a tutte le sue quote). Restituisce None se la tavola
-    non ha problemi, altrimenti avviso e problemi."""
+    """After new dimensions: no automatic moving of the views (moving a
+    view recomputes it together with all its dimensions). Returns None if the drawing
+    has no problems, otherwise a warning and the problems."""
     spec = _load(doc, page)
     problems = _layout_report(doc, page, spec)["problems"]
     if not problems:
@@ -1131,8 +1131,8 @@ def _refresh_page(page):
 
 
 def _outermost(v, ids):
-    """Tra cerchi uguali, il piu' vicino al bordo inferiore (dove vanno le
-    etichette), a parita' il piu' a sinistra."""
+    """Among equal circles, the one nearest the bottom edge (where the
+    labels go), on a tie the leftmost."""
     def key(i):
         c = v.getEdgeByIndex(int(i[4:])).Curve.Center
         return (round(c.y, 3), round(c.x, 3))
@@ -1140,8 +1140,8 @@ def _outermost(v, ids):
 
 
 def _concentric_rings(infos):
-    """Cerchi con lo stesso centro: il piu' piccolo e' il foro, gli altri sono anelli
-    di smussi, svasature o lamature. Restituisce gli id degli anelli."""
+    """Circles with the same centre: the smallest is the hole, the others are rings
+    of chamfers, countersinks or counterbores. Returns the ids of the rings."""
     by_center = {}
     for info in infos:
         cx, cy = info["center"]
@@ -1155,10 +1155,10 @@ def _concentric_rings(infos):
 
 
 def auto_dimension(view, arcs=False, include_concentric=False):
-    """Ingombri orizzontale e verticale; un diametro per ogni misura di foro
-    (con il numero di fori); con arcs=True anche un raggio per ogni misura di arco.
-    Dei cerchi concentrici quota solo il piu' piccolo (il foro): gli anelli di
-    smussi e svasature sono elencati come non quotati, salvo include_concentric."""
+    """Horizontal and vertical overall sizes; one diameter for each hole size
+    (with the number of holes); with arcs=True also one radius for each arc size.
+    Of concentric circles only the smallest (the hole) is dimensioned: the rings of
+    chamfers and countersinks are listed as not dimensioned, unless include_concentric."""
     import TechDraw
     v = _view(view)
     page = _page_of(v)
@@ -1194,7 +1194,7 @@ def auto_dimension(view, arcs=False, include_concentric=False):
                 continue
             if d not in page.Views:
                 page.addView(d)
-            # ingombro: sempre fuori dalla vista, lato alto / sinistro
+            # overall size: always outside the view, top / left side
             s = v.getScale()
             w, h = _view_size(v)
             side = "top" if direction == 0 else "left"
@@ -1206,8 +1206,8 @@ def auto_dimension(view, arcs=False, include_concentric=False):
                 d.X, d.Y = -(s * w / 2 + off), 0.0
             made.append((d, "extent " + ("X" if direction == 0 else "Y"), None,
                          _extent(v, direction)))
-        # un'etichetta per misura; i cerchi piu' a sinistra prendono le file piu'
-        # vicine alla vista, cosi' le linee di richiamo (verso destra) non si incrociano
+        # one label per size; the leftmost circles take the rows nearest
+        # the view, so the leader lines (towards the right) do not cross
         groups = [("d", dia, None, ids) for dia, ids in circles.items()] + \
                  [("t", name, t, [i["id"] for i in infos]) for name, (t, infos) in threads.items()]
         groups = [(kind, key, t, ids, _outermost(v, ids)) for kind, key, t, ids in groups]
@@ -1251,10 +1251,10 @@ def auto_dimension(view, arcs=False, include_concentric=False):
 
 
 def add_section(view, direction="right", origin=None, label="A"):
-    """Sezione della vista: il piano di taglio passa per origin (coordinate del
-    modello; di default il centro del solido) ed e' perpendicolare all'asse
-    orizzontale (right/left) o verticale (up/down) della vista; direction e' il
-    verso in cui si guarda."""
+    """Section of the view: the cutting plane passes through origin (model
+    coordinates; by default the centre of the solid) and is perpendicular to the view's
+    horizontal (right/left) or vertical (up/down) axis; direction is the
+    viewing direction."""
     import TechDraw  # noqa: F401
     direction = direction or "right"
     label = label or "A"
@@ -1314,8 +1314,8 @@ def _update_scale_field(page, s):
 
 
 def drawing_layout(page, scale=None):
-    """Senza scale: descrive l'impaginazione e i problemi (viste fuori area o
-    sovrapposte). Con scale ('auto', '1:2' o 'same' = scala attuale): reimpagina."""
+    """Without scale: describes the layout and the problems (views outside the area or
+    overlapping). With scale ('auto', '1:2' or 'same' = current scale): re-lays out."""
     p = _page(page)
     doc = o._doc()
     spec = _load(doc, p)
@@ -1338,14 +1338,14 @@ def drawing_layout(page, scale=None):
     spec, fit = o._transaction("Impaginazione", op)
     views = [doc.getObject(n) for n in spec["cells"]]
     if old_scale is None or abs(old_scale - spec["scale"]) > 1e-9:
-        _refresh_views(views)  # scala cambiata: geometria da ricalcolare
+        _refresh_views(views)  # scale changed: geometry to recompute
     else:
         _wait_views(views)
     return {"ok": True, "page": p.Name, "fits": fit, **_layout_report(doc, p, spec)}
 
 
 def export_drawing(page, path, overwrite=False):
-    """PDF e SVG richiedono la GUI di FreeCAD; DXF funziona anche senza."""
+    """PDF and SVG require FreeCAD's GUI; DXF also works without it."""
     import TechDraw
     p = _page(page)
     target = o._target_path(path, (".pdf", ".svg", ".dxf"), bool(overwrite))
@@ -1370,10 +1370,10 @@ def export_drawing(page, path, overwrite=False):
 
 
 def _show_page(p):
-    """Apre la pagina nella GUI. Dalla 26.3 il doppio clic apre la pagina solo se
-    nelle preferenze di TechDraw e' attivo il cambio di workbench al clic: si usa
-    show() del ViewProvider, che crea la scheda della pagina in ogni versione.
-    Senza la scheda l'esportazione PDF di FreeCAD 26.3 termina il programma."""
+    """Opens the page in the GUI. Since 26.3 double-clicking opens the page only if
+    TechDraw's preferences enable switching workbench on click: the
+    ViewProvider's show() is used, which creates the page tab in every version.
+    Without the tab, FreeCAD 26.3's PDF export terminates the program."""
     vo = getattr(p, "ViewObject", None)
     if vo is None:
         return False
@@ -1400,10 +1400,10 @@ def _open_page(p):
 
 
 def _page_scene(p):
-    """Scena Qt della pagina. TechDrawGui.getSceneForPage restituisce la scena con il
-    tipo TechDraw; con la build 26.3 provata (PySide6 6.11) l'involucro Python di quel
-    tipo non e' disponibile ("Failed to wrap object"): in quel caso la scena si prende
-    dalla vista grafica (QGraphicsView, tipo Qt standard) della scheda della pagina."""
+    """Qt scene of the page. TechDrawGui.getSceneForPage returns the scene with the
+    TechDraw type; with the tested 26.3 build (PySide6 6.11) the Python wrapper of that
+    type is not available ("Failed to wrap object"): in that case the scene is taken
+    from the graphics view (QGraphicsView, a standard Qt type) of the page's tab."""
     import TechDrawGui
     try:
         sc = TechDrawGui.getSceneForPage(p)
@@ -1416,8 +1416,8 @@ def _page_scene(p):
     mw = Gui.getMainWindow()
     area = mw.findChild(QtWidgets.QMdiArea)
     subs = area.subWindowList() if area is not None else []
-    # la scheda della pagina ha per titolo l'etichetta della pagina (eventualmente
-    # con il nome del documento); se ce n'e' piu' d'una vale quella attiva
+    # the page tab's title is the page label (possibly
+    # with the document name); if there is more than one, the active one wins
     hits = [w for w in subs if p.Label in w.windowTitle()]
     act = area.activeSubWindow() if area is not None else None
     if act in hits:
@@ -1430,7 +1430,7 @@ def _page_scene(p):
 
 
 def page_screenshot(page, width=1400):
-    """Immagine PNG della pagina (richiede la GUI)."""
+    """PNG image of the page (requires the GUI)."""
     if not _gui_up():
         raise RuntimeError("lo screenshot della tavola richiede la GUI di FreeCAD")
     import base64
@@ -1450,7 +1450,7 @@ def page_screenshot(page, width=1400):
     img.fill(QtGui.QColor("white"))
     painter = QtGui.QPainter(img)
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
-    k = 10.0  # unita' della scena per mm (Rez::guiX)
+    k = 10.0  # scene units per mm (Rez::guiX)
     scene.render(painter, QtCore.QRectF(0, 0, width, height),
                  QtCore.QRectF(0, -h_mm * k, w_mm * k, h_mm * k))
     painter.end()
@@ -1465,25 +1465,25 @@ def page_screenshot(page, width=1400):
     return {"ok": True, "png_base64": data}
 
 
-# ---------------------------------------------------------------- tavola d'assieme (0.10.0)
+# ---------------------------------------------------------------- assembly drawing (0.10.0)
 #
-# Verificato su FreeCAD 1.1.3: una vista TechDraw accetta come sorgente i pezzi
-# (App::Link) di un assieme; i pallini (DrawViewBalloon) hanno origine e posizione in
-# mm del modello rispetto al centro della vista, y verso l'alto; la tabella
-# (DrawViewSpreadsheet) e' disegnata in unita' di 25,4/96 mm (larghezza colonne,
-# altezza righe e TextSize del foglio) ed e' posizionata per il suo centro.
+# Verified on FreeCAD 1.1.3: a TechDraw view accepts an assembly's parts
+# (App::Link) as its source; balloons (DrawViewBalloon) have origin and position in
+# model mm relative to the centre of the view, y up; the table
+# (DrawViewSpreadsheet) is drawn in units of 25.4/96 mm (column widths,
+# row heights and the sheet's TextSize) and is positioned by its centre.
 
-SHEET_UNIT = 25.4 / 96.0   # mm per unita' del foglio nella vista TechDraw
+SHEET_UNIT = 25.4 / 96.0   # mm per sheet unit in the TechDraw view
 BOM_ROW = 6.5              # mm
 BOM_ROW_MIN = 4.5
 BOM_HEAD = ("Pos.", "Descrizione", "Q.tà", "Materiale")
-BALLOON_OUT = 13.0         # mm di pagina tra il bordo della vista e il pallino
-BALLOON_SEP = 13.0         # mm di pagina minimi tra due pallini
+BALLOON_OUT = 13.0         # page mm between the view's edge and the balloon
+BALLOON_SEP = 13.0         # minimum page mm between two balloons
 
 
 def _visible_point(v, part, others):
-    """Punto del pezzo visibile nella vista (non coperto da altri pezzi ne' dal pezzo
-    stesso): preferisce l'interno delle facce rivolte verso l'osservatore."""
+    """Point of the part visible in the view (not covered by other parts or by the part
+    itself): prefers the inside of the faces facing the viewer."""
     import Part
     d = App.Vector(v.Direction).normalize()
     shape = part.Shape
@@ -1524,8 +1524,8 @@ def _visible_point(v, part, others):
 
 
 def _bom_place(page, n_rows):
-    """Posizione e misure della distinta: nella fascia a sinistra del cartiglio se c'e'
-    posto, altrimenti nell'angolo in basso a sinistra dell'area di disegno."""
+    """Position and size of the bill of materials: in the band to the left of the title block if there is
+    room, otherwise in the bottom-left corner of the drawing area."""
     w, h, (fx, fy, fw, fh), title = _template_frames(_page_template_path(page))
     bottom = h - (fy + fh)
     warn = None
@@ -1547,15 +1547,15 @@ BALLOON_TEXTS = ("numero", "nome", "numero_nome", "etichette")
 
 
 class _Placed:
-    """Pezzo con la forma nella configurazione esplosa (per _visible_point)."""
+    """Part with its shape in the exploded configuration (for _visible_point)."""
     def __init__(self, link, shape):
         self.Name, self.Label, self.LinkedObject, self.Shape = \
             link.Name, link.Label, link.LinkedObject, shape
 
 
 def _zone_markers(path):
-    """Riferimenti della griglia del foglio ISO 5457: colonne (numeri, x) e righe
-    (lettere, y SVG) dai testi upper_marker_N e left_marker_N del modello."""
+    """Grid references of the ISO 5457 sheet: columns (numbers, x) and rows
+    (letters, SVG y) from the template's upper_marker_N and left_marker_N texts."""
     txt = open(path, encoding="utf-8").read()
     cols, rows = [], []
     for m in re.finditer(r'<text\b([^>]*)>\s*([A-Z0-9]{1,2})\s*</text>', txt):
@@ -1571,8 +1571,8 @@ def _zone_markers(path):
 
 
 def _zone(page, x, y):
-    """Zona del foglio (per esempio 'B3') del punto di pagina x, y (mm, y verso l'alto).
-    None se il modello non ha la griglia."""
+    """Sheet zone (for example 'B3') of the page point x, y (mm, y up).
+    None if the template has no grid."""
     path = _page_template_path(page)
     cols, rows = _zone_markers(path)
     if not cols or not rows:
@@ -1588,12 +1588,12 @@ def create_assembly_drawing(assembly=None, template="A3_Landscape_ISO5457_minima
                             scale="auto", projection="First angle", isometric=True,
                             balloons=True, bom=True, materials=None, label=None,
                             exploded=None, balloon_text="numero", zones=False):
-    """Tavola d'assieme: viste dell'assieme (default Front e Top piu' isometrica), pallini
-    con i numeri di posizione e distinta base sulla pagina (posizione, descrizione,
-    quantita', materiale). materials: {nome o etichetta del Body: materiale}.
-    exploded: vista esplosa per l'isometrica (nome, o "" per l'unica dell'assieme).
-    balloon_text: numero | nome | numero_nome | etichette (quelle della vista esplosa).
-    zones: colonna Zona nella distinta con il riferimento del foglio (per esempio B3)."""
+    """Assembly drawing: views of the assembly (default Front and Top plus isometric), balloons
+    with the item numbers and a bill of materials on the page (item, description,
+    quantity, material). materials: {Body name or label: material}.
+    exploded: exploded view for the isometric (name, or "" for the assembly's only one).
+    balloon_text: numero | nome | numero_nome | etichette (those of the exploded view).
+    zones: Zone column in the bill of materials with the sheet reference (for example B3)."""
     import claudecad_assembly as ca
     asm = ca._assembly(assembly)
     parts = [p for p in ca._parts(asm) if not p.Shape.isNull()]
@@ -1667,7 +1667,7 @@ def create_assembly_drawing(assembly=None, template="A3_Landscape_ISO5457_minima
                 pt = _visible_point(target, pp, [x for x in placed_parts if x.Name != part.Name])
                 q = target.projectPoint(pt) - center
                 ang = math.atan2(q.y, q.x) if (abs(q.x) + abs(q.y)) > 1e-6 else math.pi / 2
-                for _ in range(24):  # pallino fuori dal riquadro della vista, lontano dagli altri
+                for _ in range(24):  # balloon outside the view frame, away from the others
                     ca_, sa_ = math.cos(ang), math.sin(ang)
                     t = min((w / 2 + BALLOON_OUT / s) / abs(ca_) if abs(ca_) > 1e-6 else 1e9,
                             (h / 2 + BALLOON_OUT / s) / abs(sa_) if abs(sa_) > 1e-6 else 1e9)
@@ -1750,8 +1750,8 @@ def create_assembly_drawing(assembly=None, template="A3_Landscape_ISO5457_minima
 
 
 def delete_drawing(page):
-    """Elimina una tavola: pagina, viste, sezioni, quote e squadratura. Il modello
-    3D non viene toccato. Si annulla con undo."""
+    """Deletes a drawing: page, views, sections, dimensions and frame. The 3D
+    model is not touched. Can be undone."""
     p = _page(page)
 
     def collect():
@@ -1777,7 +1777,7 @@ def delete_drawing(page):
         page_name = p.Name
         names = [x.Name for x in dims + views + groups] + ([tpl_name] if tpl_name else []) + [page_name]
         label = p.Label
-        # prima le quote e le sezioni (dipendono dalle viste), poi viste, gruppi, pagina
+        # dimensions and sections first (they depend on the views), then views, groups, page
         order = dims + [v for v in views if v.TypeId == "TechDraw::DrawViewSection"] + \
             [v for v in views if v.TypeId != "TechDraw::DrawViewSection"] + groups
         for x in order:
@@ -1789,8 +1789,8 @@ def delete_drawing(page):
         for n in sheets:
             if doc.getObject(n) is not None:
                 doc.removeObject(n)
-        # i dati di impaginazione in Meta restano: Meta non segue l'undo, e dopo un
-        # undo la tavola ripristinata deve restare utilizzabile
+        # layout data in Meta stays: Meta does not follow undo, and after an
+        # undo the restored drawing must stay usable
         return {"ok": True, "page": page_name, "label": label, "removed": names}
 
     return o._transaction(f"elimina tavola {page}", op)
