@@ -1,4 +1,6 @@
-# ClaudeCAD – FreeCAD 1.1 / 26.3 + Claude (Windows)
+# FreeCAD-MCP-Assistant (ClaudeCAD) – FreeCAD 1.1 / 26.3 + Claude (Windows)
+
+> Progetto indipendente, non affiliato ad Anthropic né al progetto FreeCAD. «ClaudeCAD» è il nome interno dei moduli (addon `ClaudeCAD`, server `claudecad_mcp`). Licenza: LGPL-2.1-or-later, la stessa di FreeCAD (vedi `LICENSE`). Repository: https://github.com/Korelabsbio/FreeCAD-MCP-Assistant
 
 Addon FreeCAD + server MCP per modellare con Claude partendo dallo Sketcher.
 
